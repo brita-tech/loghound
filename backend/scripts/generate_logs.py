@@ -12,6 +12,8 @@ and web visitors browsing a small store. Injected attack scenarios:
   5. Directory scanning with gobuster         -> web_scanning
   6. SQL injection probing                    -> sql_injection_attempt
   7. "Low and slow" botnet, 3 tries per IP    -> intentionally BELOW thresholds (no alert)
+  8. carol logs in from London (plausible     -> new_country_login (but NOT impossible_travel)
+     by plane, but a country she never uses)
 
 Output is deterministic for a given --seed so tests and demos are reproducible.
 """
@@ -140,6 +142,11 @@ class Gen:
         t = self.at(max(0, d - 2), 15.0)
         self.ssh_ok(t, "bob", "66.30.12.40")
         self.ssh_ok(t + timedelta(minutes=25), "bob", "85.140.77.3")
+
+        # new country: carol (Buffalo) logs in from London late at night. Her
+        # last Buffalo login was 7+ hours earlier, so ~800 km/h - possible by
+        # plane, so impossible travel stays quiet; the new-country rule fires.
+        self.ssh_ok(self.at(d - 1, 23.9), "carol", "81.2.55.10")
 
         # directory scanning
         t = self.at(min(1, d - 1), 13.0)

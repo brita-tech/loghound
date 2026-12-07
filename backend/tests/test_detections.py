@@ -106,6 +106,40 @@ def test_plausible_travel_is_ignored(db, load):
     assert run_rule(db, "detect_impossible_travel") == 0
 
 
+# --- new country ------------------------------------------------------------------
+def _logins(user, ip_seconds):
+    return [ssh(at(s), f"Accepted password for {user} from {ip} port 1 ssh2") for ip, s in ip_seconds]
+
+
+def test_first_login_from_new_country(db, load):
+    history = [("66.30.1.1", i * 86400) for i in range(5)]          # 5 days of New York logins
+    load("ssh", _logins("nc_user", history + [("81.2.1.1", 6 * 86400)]))  # then London
+    assert run_rule(db, "detect_new_country_login") == 1
+    [alert] = alerts_for(db, "new_country_login")
+    assert alert["username"] == "nc_user"
+    assert alert["details"]["country"] == "GB" and alert["details"]["previous_countries"] == ["US"]
+
+
+def test_new_country_needs_a_baseline(db, load):
+    # only 2 earlier logins: not enough history to call London unusual
+    load("ssh", _logins("nc_user", [("66.30.1.1", 0), ("66.30.1.1", 86400), ("81.2.1.1", 2 * 86400)]))
+    assert run_rule(db, "detect_new_country_login") == 0
+
+
+def test_new_city_same_country_is_ignored(db, load):
+    history = [("66.30.1.1", i * 86400) for i in range(5)]           # New York
+    load("ssh", _logins("nc_user", history + [("98.40.1.1", 6 * 86400)]))  # San Francisco, still US
+    assert run_rule(db, "detect_new_country_login") == 0
+
+
+def test_new_country_alerts_only_once(db, load):
+    history = [("66.30.1.1", i * 86400) for i in range(5)]
+    london = [("81.2.1.1", 6 * 86400), ("81.2.1.2", 7 * 86400)]
+    load("ssh", _logins("nc_user", history + london))
+    assert run_rule(db, "detect_new_country_login") == 1
+    assert run_rule(db, "detect_new_country_login") == 0
+
+
 # --- web ------------------------------------------------------------------------
 def test_web_scanning(db, load):
     load("web", [web(at(i), "198.51.100.4", f"/hidden{i}", 404) for i in range(40)])

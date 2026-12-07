@@ -121,4 +121,7 @@ INSERT INTO detection_rules (slug, name, description, severity, mitre_technique,
      'medium', 'T1595.003', 'detect_web_scanning'),
     ('sql_injection_attempt', 'SQL injection attempt',
      'Request paths containing SQL injection payloads such as UNION SELECT, '' OR 1=1, or SLEEP().',
-     'high', 'T1190', 'detect_sql_injection');
+     'high', 'T1190', 'detect_sql_injection'),
+    ('new_country_login', 'First login from a new country',
+     'A user with 5+ previous logins signed in successfully from a country they have never logged in from before.',
+     'medium', 'T1078', 'detect_new_country_login');

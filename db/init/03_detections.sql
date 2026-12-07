@@ -297,6 +297,62 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- T1078 First login from a new country.
+--
+-- Two window functions over each user's login history:
+--   * count(*) over all PRECEDING rows = how many logins came before this one
+--     (we need a baseline - a user's first-ever login is not suspicious)
+--   * row_number() per (user, country) = 1 on the first login from a country
+-- Complements impossible travel: a trip to London 7 hours after leaving
+-- Buffalo is physically possible, but still worth a look.
+-- Note: this rule needs each user's full history, so it can't use p_since to
+-- skip old rows - only to decide which NEW logins can raise an alert.
+-- Successful logins are a tiny fraction of events, so this stays cheap.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION detect_new_country_login(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'new_country_login');
+    v_new  int;
+BEGIN
+    WITH logins AS (
+        SELECT e.id, e.username, e.src_ip, e.event_time, g.country_code, g.city
+        FROM events e
+        CROSS JOIN LATERAL geo_lookup(e.src_ip) g
+        WHERE e.event_type = 'auth_success' AND e.username IS NOT NULL
+    ), ranked AS (
+        SELECT *,
+               count(*)     OVER (PARTITION BY username ORDER BY event_time, id
+                                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_logins,
+               row_number() OVER (PARTITION BY username, country_code ORDER BY event_time, id) AS nth_in_country
+        FROM logins
+    ), hits AS (
+        SELECT r.*,
+               (SELECT array_agg(DISTINCT p.country_code ORDER BY p.country_code)
+                FROM logins p
+                WHERE p.username = r.username AND p.event_time < r.event_time) AS known_countries
+        FROM ranked r
+        WHERE r.nth_in_country = 1
+          AND r.prior_logins >= 5
+          AND r.event_time >= p_since
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, username, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'new_country:' || username || ':' || country_code,   -- once per user per country, ever
+               src_ip, username, event_time, event_time, 1,
+               jsonb_build_object('country', country_code, 'city', city,
+                                  'previous_countries', to_jsonb(known_countries),
+                                  'previous_logins', prior_logins,
+                                  'login_event_id', id)
+        FROM hits
+        ON CONFLICT (dedupe_key) DO NOTHING
+        RETURNING 1
+    )
+    SELECT count(*) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
 -- Run every enabled rule in id order and record timing.
 -- function_name comes from a trusted table and is quoted with %I.
 -- ---------------------------------------------------------------------------
