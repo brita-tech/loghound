@@ -1,0 +1,74 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from app.parsers import parse_line, parse_ssh_line, parse_web_line
+
+
+def test_ssh_failed_password_iso_timestamp():
+    ev = parse_ssh_line("2026-12-01T10:15:32+00:00 auth-01 sshd[1234]: "
+                        "Failed password for root from 185.220.101.47 port 51234 ssh2")
+    assert ev.event_type == "auth_failure"
+    assert ev.username == "root"
+    assert ev.src_ip == "185.220.101.47"
+    assert ev.event_time == datetime(2026, 12, 1, 10, 15, 32, tzinfo=timezone.utc)
+
+
+def test_ssh_invalid_user_checked_before_generic_failure():
+    ev = parse_ssh_line("2026-12-01T10:15:32Z auth-01 sshd[1]: "
+                        "Failed password for invalid user oracle from 45.95.168.12 port 40000 ssh2")
+    assert ev.event_type == "invalid_user"
+    assert ev.username == "oracle"
+
+
+def test_ssh_accepted_publickey_classic_syslog_timestamp():
+    ev = parse_ssh_line("Dec  7 09:01:02 auth-01 sshd[99]: Accepted publickey for deploy from 10.0.0.20 port 22 ssh2",
+                        default_year=2026)
+    assert ev.event_type == "auth_success"
+    assert ev.event_time == datetime(2026, 12, 7, 9, 1, 2, tzinfo=timezone.utc)
+
+
+def test_ssh_ipv6_is_supported():
+    ev = parse_ssh_line("2026-12-01T10:00:00Z h sshd[1]: Failed password for bob from 2001:db8::1 port 1 ssh2")
+    assert ev.src_ip == "2001:db8::1"
+
+
+@pytest.mark.parametrize("line", [
+    "",
+    "2026-12-01T10:00:00Z h sshd[1]: Invalid user admin from 1.2.3.4 port 1",   # ignored on purpose (dup)
+    "2026-12-01T10:00:00Z h sshd[1]: Connection closed by 1.2.3.4 port 1",
+    "2026-12-01T10:00:00Z h cron[1]: Failed password for root from 1.2.3.4 port 1 ssh2",  # not sshd
+    "2026-12-01T10:00:00Z h sshd[1]: Failed password for root from 999.1.1.1 port 1 ssh2",  # bad IP
+])
+def test_ssh_lines_that_should_be_skipped(line):
+    assert parse_ssh_line(line) is None
+
+
+def test_web_combined_format():
+    ev = parse_web_line('103.20.44.81 - - [01/Dec/2026:13:00:01 +0000] "GET /.env HTTP/1.1" 404 153 "-" "gobuster/3.6"')
+    assert ev.event_type == "http_request"
+    assert (ev.http_method, ev.http_path, ev.http_status, ev.bytes_sent) == ("GET", "/.env", 404, 153)
+    assert ev.user_agent == "gobuster/3.6"
+
+
+def test_web_common_format_without_referer_and_dash_bytes():
+    ev = parse_web_line('1.2.3.4 - alice [01/Dec/2026:13:00:01 -0500] "POST /login HTTP/1.1" 302 -')
+    assert ev.username == "alice"
+    assert ev.bytes_sent is None
+    assert ev.event_time.utcoffset().total_seconds() == -5 * 3600
+
+
+def test_web_keeps_sql_injection_payload_verbatim():
+    payload = "/products?id=1+UNION+SELECT+username,password+FROM+users--"
+    ev = parse_web_line(f'177.10.200.9 - - [01/Dec/2026:10:00:00 +0000] "GET {payload} HTTP/1.1" 500 0 "-" "sqlmap"')
+    assert ev.http_path == payload
+
+
+def test_nul_bytes_and_huge_fields_are_sanitized():
+    ev = parse_web_line('1.2.3.4 - - [01/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 1 "-" "' + "x\x00" * 5000 + '"')
+    assert "\x00" not in ev.user_agent and len(ev.user_agent) <= 2048
+
+
+def test_unknown_source_type_raises():
+    with pytest.raises(ValueError):
+        parse_line("windows", "anything")
