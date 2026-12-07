@@ -1,0 +1,166 @@
+-- =============================================================================
+-- LogHound schema
+-- Normalized (3NF) store for security events, detection rules, and alerts.
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;   -- fast ILIKE / substring search on paths
+
+-- ---------------------------------------------------------------------------
+-- Users of the web app (analysts + admins). Passwords are bcrypt hashes.
+-- ---------------------------------------------------------------------------
+CREATE TABLE app_users (
+    id            SERIAL PRIMARY KEY,
+    username      TEXT        NOT NULL UNIQUE CHECK (username ~ '^[a-z0-9_.-]{3,32}$'),
+    password_hash TEXT        NOT NULL,
+    role          TEXT        NOT NULL CHECK (role IN ('admin', 'analyst')),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Where logs come from (a server, a load balancer, ...)
+-- ---------------------------------------------------------------------------
+CREATE TABLE log_sources (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    source_type TEXT NOT NULL CHECK (source_type IN ('ssh', 'web')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One row per uploaded file / ingestion run.
+CREATE TABLE ingest_batches (
+    id           SERIAL PRIMARY KEY,
+    source_id    INT  NOT NULL REFERENCES log_sources(id),
+    filename     TEXT NOT NULL,
+    uploaded_by  INT  REFERENCES app_users(id),
+    line_count   INT  NOT NULL DEFAULT 0 CHECK (line_count >= 0),
+    parsed_count INT  NOT NULL DEFAULT 0 CHECK (parsed_count >= 0),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (parsed_count <= line_count)
+);
+
+-- ---------------------------------------------------------------------------
+-- Normalized security events. This is the big table (millions of rows).
+-- ---------------------------------------------------------------------------
+CREATE TABLE events (
+    id          BIGSERIAL PRIMARY KEY,
+    batch_id    INT         NOT NULL REFERENCES ingest_batches(id) ON DELETE CASCADE,
+    source_id   INT         NOT NULL REFERENCES log_sources(id),
+    event_time  TIMESTAMPTZ NOT NULL,
+    event_type  TEXT        NOT NULL CHECK (event_type IN
+                    ('auth_success', 'auth_failure', 'invalid_user', 'http_request')),
+    src_ip      INET        NOT NULL,
+    username    TEXT,
+    http_method TEXT,
+    http_path   TEXT,
+    http_status SMALLINT    CHECK (http_status BETWEEN 100 AND 599),
+    bytes_sent  INT         CHECK (bytes_sent >= 0),
+    user_agent  TEXT,
+    raw         TEXT        NOT NULL,
+    -- web events must carry HTTP fields; auth events must not
+    CHECK ((event_type = 'http_request') = (http_status IS NOT NULL))
+);
+
+-- Indexes chosen for the detection rules + the events explorer.
+-- See docs/PERFORMANCE.md for EXPLAIN ANALYZE before/after.
+CREATE INDEX idx_events_time          ON events (event_time DESC, id DESC);       -- keyset pagination
+CREATE INDEX idx_events_ip_time       ON events (src_ip, event_time);             -- per-IP timelines
+CREATE INDEX idx_events_type_time     ON events (event_type, event_time);         -- rule scans
+CREATE INDEX idx_events_user_time     ON events (username, event_time) WHERE username IS NOT NULL;
+CREATE INDEX idx_events_http_errors   ON events (src_ip, event_time) WHERE http_status = 404;  -- partial index
+CREATE INDEX idx_events_path_trgm     ON events USING gin (http_path gin_trgm_ops);
+
+-- ---------------------------------------------------------------------------
+-- Tiny GeoIP table (sample data) used by the impossible-travel rule.
+-- ---------------------------------------------------------------------------
+CREATE TABLE ip_geo (
+    network      CIDR PRIMARY KEY,
+    country_code CHAR(2)       NOT NULL,
+    city         TEXT          NOT NULL,
+    latitude     NUMERIC(8,5)  NOT NULL CHECK (latitude  BETWEEN -90  AND 90),
+    longitude    NUMERIC(8,5)  NOT NULL CHECK (longitude BETWEEN -180 AND 180)
+);
+CREATE INDEX idx_ip_geo_network ON ip_geo USING gist (network inet_ops);  -- fast `ip <<= network`
+
+-- ---------------------------------------------------------------------------
+-- Detection rules: each rule is backed by a PL/pgSQL function (04_detections.sql)
+-- ---------------------------------------------------------------------------
+CREATE TABLE detection_rules (
+    id              SERIAL PRIMARY KEY,
+    slug            TEXT NOT NULL UNIQUE,
+    name            TEXT NOT NULL,
+    description     TEXT NOT NULL,
+    severity        TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+    mitre_technique TEXT NOT NULL,          -- e.g. T1110.001
+    function_name   TEXT NOT NULL UNIQUE,   -- detect_* function that implements it
+    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    last_run_at     TIMESTAMPTZ,
+    last_run_ms     INT
+);
+
+CREATE TABLE alerts (
+    id          BIGSERIAL PRIMARY KEY,
+    rule_id     INT         NOT NULL REFERENCES detection_rules(id),
+    dedupe_key  TEXT        NOT NULL UNIQUE,     -- makes detections idempotent
+    src_ip      INET,
+    username    TEXT,
+    first_seen  TIMESTAMPTZ NOT NULL,
+    last_seen   TIMESTAMPTZ NOT NULL,
+    event_count INT         NOT NULL CHECK (event_count > 0),
+    details     JSONB       NOT NULL DEFAULT '{}',
+    status      TEXT        NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'investigating', 'resolved', 'false_positive')),
+    assigned_to INT         REFERENCES app_users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (last_seen >= first_seen)
+);
+CREATE INDEX idx_alerts_status_created ON alerts (status, created_at DESC);
+CREATE INDEX idx_alerts_ip             ON alerts (src_ip);
+CREATE INDEX idx_alerts_rule           ON alerts (rule_id);
+
+CREATE TABLE alert_notes (
+    id         BIGSERIAL PRIMARY KEY,
+    alert_id   BIGINT NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    author_id  INT    NOT NULL REFERENCES app_users(id),
+    body       TEXT   NOT NULL CHECK (length(body) BETWEEN 1 AND 5000),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_alert_notes_alert ON alert_notes (alert_id, created_at);
+
+-- ---------------------------------------------------------------------------
+-- Append-only audit trail of who did what in the app.
+-- ---------------------------------------------------------------------------
+CREATE TABLE audit_log (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    INT  REFERENCES app_users(id) ON DELETE SET NULL,
+    action     TEXT NOT NULL,
+    target     TEXT,
+    details    JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_audit_created ON audit_log (created_at DESC);
+
+-- Trigger: keep alerts.updated_at current, and record every status change.
+CREATE FUNCTION trg_alerts_touch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.updated_at := now();
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+        INSERT INTO audit_log (user_id, action, target, details)
+        VALUES (NULLIF(current_setting('loghound.user_id', true), '')::int,
+                'alert.status_changed', 'alert:' || NEW.id,
+                jsonb_build_object('from', OLD.status, 'to', NEW.status));
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER alerts_touch BEFORE UPDATE ON alerts
+FOR EACH ROW EXECUTE FUNCTION trg_alerts_touch();
+
+-- Trigger: the audit log is append-only, even for the app's own DB role.
+CREATE FUNCTION trg_audit_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_log is append-only';
+END $$;
+
+CREATE TRIGGER audit_immutable BEFORE UPDATE OR DELETE ON audit_log
+FOR EACH ROW EXECUTE FUNCTION trg_audit_immutable();
