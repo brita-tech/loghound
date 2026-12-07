@@ -1,0 +1,100 @@
+"""API tests: authentication, authorization, and input validation.
+
+These run against the real database (seeded admin/analyst users).
+"""
+import os
+
+import pytest
+
+from .conftest import requires_db
+
+pytestmark = requires_db
+
+
+@pytest.fixture(scope="module")
+def client():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def login(client, role):
+    password = os.environ["ADMIN_PASSWORD" if role == "admin" else "ANALYST_PASSWORD"]
+    client.cookies.clear()
+    r = client.post("/api/auth/login", json={"username": role, "password": password})
+    assert r.status_code == 200, r.text
+    return r
+
+
+def test_protected_routes_require_login(client):
+    client.cookies.clear()
+    for path in ("/api/stats/overview", "/api/alerts", "/api/events", "/api/rules", "/api/ips"):
+        assert client.get(path).status_code == 401, path
+
+
+def test_login_sets_httponly_cookie(client):
+    r = login(client, "analyst")
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    assert "password_hash" not in r.text
+    assert client.get("/api/auth/me").json()["role"] == "analyst"
+
+
+def test_wrong_password_gives_generic_error(client):
+    client.cookies.clear()
+    r1 = client.post("/api/auth/login", json={"username": "analyst", "password": "nope"})
+    r2 = client.post("/api/auth/login", json={"username": "no_such_user", "password": "nope"})
+    assert r1.status_code == r2.status_code == 401
+    assert r1.json() == r2.json()       # no username enumeration
+
+
+def test_tampered_token_rejected(client):
+    login(client, "analyst")
+    token = client.cookies.get("loghound_session")
+    client.cookies.set("loghound_session", token[:-4] + "AAAA")
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_analyst_cannot_use_admin_endpoints(client):
+    login(client, "analyst")
+    assert client.patch("/api/rules/1", json={"enabled": False}).status_code == 403
+    assert client.post("/api/rules/run").status_code == 403
+    assert client.get("/api/audit").status_code == 403
+
+
+@pytest.mark.parametrize("params", [
+    {"ip": "1' OR '1'='1"},
+    {"ip": "10.0.0.0/8; DROP TABLE events"},
+    {"event_type": "auth_success' --"},
+    {"limit": 100000},
+])
+def test_malicious_filters_are_rejected_not_executed(client, params):
+    login(client, "analyst")
+    assert client.get("/api/events", params=params).status_code == 422
+
+
+def test_sql_metacharacters_in_text_filters_are_treated_literally(client):
+    login(client, "analyst")
+    r = client.get("/api/events", params={"username": "x' OR '1'='1", "path": "%' OR 1=1 --"})
+    assert r.status_code == 200 and r.json()["items"] == []
+
+
+def test_events_keyset_pagination(client):
+    login(client, "analyst")
+    page1 = client.get("/api/events", params={"limit": 5}).json()
+    if not page1["next_cursor"]:
+        pytest.skip("not enough events")
+    page2 = client.get("/api/events", params={"limit": 5, **page1["next_cursor"]}).json()
+    ids1 = {e["id"] for e in page1["items"]}
+    ids2 = {e["id"] for e in page2["items"]}
+    assert ids1.isdisjoint(ids2)
+    assert page1["items"][-1]["event_time"] >= page2["items"][0]["event_time"]
+
+
+def test_upload_rejects_binary(client):
+    login(client, "analyst")
+    r = client.post("/api/ingest", data={"source_type": "ssh"},
+                    files={"file": ("evil.log", b"\x00\x01\x02binary", "application/octet-stream")})
+    assert r.status_code == 415

@@ -1,0 +1,119 @@
+"""Integration tests: load crafted events, run one rule, assert on the alerts.
+
+Each test runs inside a transaction that is rolled back, so the database is
+left exactly as it was. Every rule gets a positive case AND a negative case
+(just under the threshold) - the negative cases are what catch false positives.
+"""
+from .conftest import T0, at, requires_db, ssh, web
+
+pytestmark = requires_db
+
+
+def run_rule(db, fn):
+    return db.execute(f"SELECT {fn}(%s) AS n", (T0,)).fetchone()["n"]
+
+
+def alerts_for(db, slug):
+    return db.execute(
+        "SELECT * FROM v_alerts WHERE rule_slug = %s AND first_seen >= %s ORDER BY first_seen", (slug, T0)
+    ).fetchall()
+
+
+# --- brute force -------------------------------------------------------------
+def test_brute_force_detected(db, load):
+    load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
+    assert run_rule(db, "detect_ssh_brute_force") == 1
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert str(alert["src_ip"]) == "203.0.113.5" and alert["event_count"] == 12
+
+
+def test_brute_force_below_threshold_is_ignored(db, load):
+    load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(9)])
+    assert run_rule(db, "detect_ssh_brute_force") == 0
+
+
+def test_slow_attempts_split_into_separate_bursts(db, load):
+    # 12 failures but 2 minutes apart: never 10 in one burst
+    load("ssh", [ssh(at(i * 120), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
+    assert run_rule(db, "detect_ssh_brute_force") == 0
+
+
+def test_detection_is_idempotent(db, load):
+    load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
+    assert run_rule(db, "detect_ssh_brute_force") == 1
+    assert run_rule(db, "detect_ssh_brute_force") == 0   # second run: no duplicates
+    assert len(alerts_for(db, "ssh_brute_force")) == 1
+
+
+# --- compromise ---------------------------------------------------------------
+def test_success_after_brute_force_is_critical(db, load):
+    lines = [ssh(at(i * 3), "Failed password for deploy from 203.0.113.9 port 1 ssh2") for i in range(15)]
+    lines.append(ssh(at(60), "Accepted password for deploy from 203.0.113.9 port 1 ssh2"))
+    load("ssh", lines)
+    run_rule(db, "detect_ssh_brute_force")
+    assert run_rule(db, "detect_compromise_after_brute_force") == 1
+    [alert] = alerts_for(db, "compromise_after_brute_force")
+    assert alert["severity"] == "critical" and alert["username"] == "deploy"
+
+
+# --- password spray -----------------------------------------------------------
+def test_password_spray(db, load):
+    users = ["admin", "test", "oracle", "guest", "pi", "ftp"]
+    load("ssh", [ssh(at(i * 70), f"Failed password for invalid user {u} from 203.0.113.7 port 1 ssh2")
+                 for i, u in enumerate(users)])
+    assert run_rule(db, "detect_password_spray") >= 1
+
+
+def test_many_tries_against_one_user_is_not_a_spray(db, load):
+    load("ssh", [ssh(at(i * 70), "Failed password for root from 203.0.113.7 port 1 ssh2") for i in range(8)])
+    assert run_rule(db, "detect_password_spray") == 0
+
+
+# --- impossible travel ---------------------------------------------------------
+def test_impossible_travel(db, load):
+    load("ssh", [
+        ssh(at(0),       "Accepted password for bob from 66.30.1.1 port 1 ssh2"),    # New York
+        ssh(at(20 * 60), "Accepted password for bob from 85.140.1.1 port 1 ssh2"),   # Moscow, 20 min later
+    ])
+    assert run_rule(db, "detect_impossible_travel") == 1
+    [alert] = alerts_for(db, "impossible_travel")
+    assert alert["details"]["from_city"] == "New York" and alert["details"]["to_city"] == "Moscow"
+
+
+def test_plausible_travel_is_ignored(db, load):
+    load("ssh", [
+        ssh(at(0),            "Accepted password for bob from 66.30.1.1 port 1 ssh2"),   # New York
+        ssh(at(12 * 3600),    "Accepted password for bob from 81.2.1.1 port 1 ssh2"),    # London, 12h later
+    ])
+    assert run_rule(db, "detect_impossible_travel") == 0
+
+
+# --- web ------------------------------------------------------------------------
+def test_web_scanning(db, load):
+    load("web", [web(at(i), "198.51.100.4", f"/hidden{i}", 404) for i in range(40)])
+    assert run_rule(db, "detect_web_scanning") == 1
+
+
+def test_normal_404s_are_ignored(db, load):
+    load("web", [web(at(i * 20), "198.51.100.4", "/missing", 404) for i in range(10)])
+    assert run_rule(db, "detect_web_scanning") == 0
+
+
+def test_sql_injection_payloads(db, load):
+    load("web", [
+        web(at(1), "198.51.100.8", "/products?id=1+UNION+SELECT+password+FROM+users"),
+        web(at(2), "198.51.100.8", "/search?q=%27%20or%201=1--"),
+        web(at(3), "198.51.100.8", "/item?id=1%20AND%20SLEEP(5)"),
+    ])
+    assert run_rule(db, "detect_sql_injection") == 1
+    [alert] = alerts_for(db, "sql_injection_attempt")
+    assert alert["event_count"] == 3
+
+
+def test_benign_paths_are_not_sql_injection(db, load):
+    load("web", [
+        web(at(1), "198.51.100.8", "/blog/union-station-review"),
+        web(at(2), "198.51.100.8", "/search?q=select+a+jacket"),
+        web(at(3), "198.51.100.8", "/products?sort=price&order=asc"),
+    ])
+    assert run_rule(db, "detect_sql_injection") == 0
