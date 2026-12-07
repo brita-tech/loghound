@@ -146,6 +146,21 @@ def test_web_scanning(db, load):
     assert run_rule(db, "detect_web_scanning") == 1
 
 
+def test_long_scan_is_one_alert(db, load):
+    # 300 404s, 5s apart = a 25-minute scan. Fixed 5-minute buckets used to
+    # split this into ~5 alerts; gaps-and-islands keeps it whole.
+    load("web", [web(at(i * 5), "198.51.100.4", f"/p{i}", 404) for i in range(300)])
+    assert run_rule(db, "detect_web_scanning") == 1
+    [alert] = alerts_for(db, "web_scanning")
+    assert alert["event_count"] == 300
+
+
+def test_slow_trickle_of_404s_is_ignored(db, load):
+    # 40 404s but one every 50s (~1.2/min): a broken link, not a scanner
+    load("web", [web(at(i * 50), "198.51.100.4", "/old-page", 404) for i in range(40)])
+    assert run_rule(db, "detect_web_scanning") == 0
+
+
 def test_normal_404s_are_ignored(db, load):
     load("web", [web(at(i * 20), "198.51.100.4", "/missing", 404) for i in range(10)])
     assert run_rule(db, "detect_web_scanning") == 0

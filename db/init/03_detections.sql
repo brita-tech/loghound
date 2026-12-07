@@ -207,6 +207,11 @@ END $$;
 
 -- ---------------------------------------------------------------------------
 -- T1595.003 Web directory scanning: bursts of 404s (uses the partial index).
+--
+-- Gaps-and-islands again: a scan "island" continues while 404s keep coming
+-- less than 60s apart, so a 30-minute scan is ONE alert (fixed 5-minute
+-- buckets split the 2M-event demo scan into 6). An island alerts at 30+
+-- 404s averaging at least 6 per minute - the old "30 in 5 minutes" rate.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION detect_web_scanning(p_since timestamptz DEFAULT '-infinity')
 RETURNS int LANGUAGE plpgsql AS $$
@@ -214,23 +219,35 @@ DECLARE
     v_rule int := (SELECT id FROM detection_rules WHERE slug = 'web_scanning');
     v_new  int;
 BEGIN
-    WITH windows AS (
+    WITH not_found AS (
+        SELECT src_ip, event_time, http_path, user_agent,
+               CASE WHEN event_time - LAG(event_time) OVER w <= interval '60 seconds'
+                    THEN 0 ELSE 1 END AS starts_island
+        FROM events
+        WHERE http_status = 404 AND event_time >= p_since
+        WINDOW w AS (PARTITION BY src_ip ORDER BY event_time)
+    ), numbered AS (
+        SELECT *, SUM(starts_island) OVER (PARTITION BY src_ip ORDER BY event_time
+                                           ROWS UNBOUNDED PRECEDING) AS island_id
+        FROM not_found
+    ), windows AS (
         SELECT src_ip,
-               date_bin('5 minutes', event_time, TIMESTAMPTZ '2000-01-01') AS bucket,
                min(event_time) AS first_seen, max(event_time) AS last_seen,
                count(*) AS not_found,
                (array_agg(http_path ORDER BY event_time))[1:10] AS sample_paths,
                mode() WITHIN GROUP (ORDER BY user_agent) AS user_agent
-        FROM events
-        WHERE http_status = 404 AND event_time >= p_since
-        GROUP BY src_ip, bucket
+        FROM numbered
+        GROUP BY src_ip, island_id
         HAVING count(*) >= 30
+           AND count(*) / GREATEST(extract(epoch FROM max(event_time) - min(event_time)) / 60, 1) >= 6
     ), upserted AS (
         INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
         SELECT v_rule,
-               'web_scanning:' || host(src_ip) || ':' || extract(epoch FROM bucket)::bigint,
+               'web_scanning:' || host(src_ip) || ':' || extract(epoch FROM first_seen)::bigint,
                src_ip, first_seen, last_seen, not_found,
                jsonb_build_object('not_found_count', not_found,
+                                  'duration_minutes',
+                                  round((extract(epoch FROM last_seen - first_seen) / 60)::numeric, 1),
                                   'sample_paths', to_jsonb(sample_paths),
                                   'user_agent', user_agent)
         FROM windows

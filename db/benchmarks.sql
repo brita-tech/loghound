@@ -40,6 +40,22 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT id, event_time FROM events
 ORDER BY event_time DESC, id DESC OFFSET 100000 LIMIT 50;
 
+-- The deeper the page, the worse OFFSET gets; keyset stays constant.
+-- (Needs >= 2M events: python -m scripts.seed --scale 15)
+SELECT event_time AS deep_t, id AS deep_id FROM events
+ORDER BY event_time DESC, id DESC OFFSET 2000000 LIMIT 1 \gset
+
+\echo '=== Q2c: page 40,001 (2M rows deep) using OFFSET ==='
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT id, event_time FROM events
+ORDER BY event_time DESC, id DESC OFFSET 2000000 LIMIT 50;
+
+\echo '=== Q2d: page 40,001 using a keyset cursor ==='
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT id, event_time FROM events
+WHERE (event_time, id) < (:'deep_t'::timestamptz, :deep_id)
+ORDER BY event_time DESC, id DESC LIMIT 50;
+
 \echo '=== Q3: web scanning rule (partial index on 404s) ==='
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT src_ip, date_bin('5 minutes', event_time, TIMESTAMPTZ '2000-01-01'), count(*)
