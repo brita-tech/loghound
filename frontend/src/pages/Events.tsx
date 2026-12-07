@@ -80,6 +80,12 @@ export default function Events() {
                 onClick={() => { setForm(Object.fromEntries(FIELDS.map((f) => [f, '']))); setParams({}) }}>
           Clear
         </button>
+        {/* a plain link: the browser streams the file straight to disk and the
+            session cookie goes along automatically (same origin) */}
+        <a className="btn export-btn" href={`/api/events/export.csv${filterQs}`} download
+           title="Download every event matching these filters (up to 500,000 rows)">
+          Export CSV
+        </a>
       </form>
 
       <Card>

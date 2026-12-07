@@ -93,6 +93,41 @@ def test_events_keyset_pagination(client):
     assert page1["items"][-1]["event_time"] >= page2["items"][0]["event_time"]
 
 
+def test_bulk_update_validates_input(client):
+    login(client, "analyst")
+    assert client.patch("/api/alerts", json={"ids": [], "status": "resolved"}).status_code == 422
+    assert client.patch("/api/alerts", json={"ids": list(range(201)), "status": "resolved"}).status_code == 422
+    assert client.patch("/api/alerts", json={"ids": [1], "status": "deleted"}).status_code == 422
+    # ids that don't exist: accepted, nothing updated
+    r = client.patch("/api/alerts", json={"ids": [999_999_999], "status": "resolved"})
+    assert r.status_code == 200 and r.json() == {"updated": []}
+
+
+def test_csv_export_streams_header_and_rows(client):
+    login(client, "analyst")
+    r = client.get("/api/events/export.csv", params={"event_type": "auth_success"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"]
+    lines = r.text.splitlines()
+    assert lines[0].startswith("id,event_time,event_type,src_ip")
+    assert all(",auth_success," in line for line in lines[1:])
+
+
+def test_csv_export_requires_login(client):
+    client.cookies.clear()
+    assert client.get("/api/events/export.csv").status_code == 401
+
+
+def test_csv_formula_injection_is_neutralized():
+    from app.routers.events import csv_safe
+    assert csv_safe('=HYPERLINK("http://evil","x")').startswith("'=")
+    assert csv_safe("+cmd|' /C calc'!A0").startswith("'+")
+    assert csv_safe("@SUM(1)").startswith("'@")
+    assert csv_safe("Mozilla/5.0") == "Mozilla/5.0"
+    assert csv_safe(None) == ""
+
+
 def test_upload_rejects_binary(client):
     login(client, "analyst")
     r = client.post("/api/ingest", data={"source_type": "ssh"},

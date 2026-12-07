@@ -123,6 +123,29 @@ def get_alert(alert_id: int, _user: dict = Depends(get_current_user)):
     return {"alert": alert, "events": events, "notes": notes, "history": history, "related": related}
 
 
+class BulkPatch(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)   # bounded so one request can't touch everything
+    status: Status
+
+
+@router.patch("")
+def bulk_update(body: BulkPatch, user: dict = Depends(get_current_user)):
+    """Set the status of many alerts in ONE statement (= ANY(array)), one transaction."""
+    with transaction(user_id=user["id"]) as conn:
+        rows = conn.execute(
+            """UPDATE alerts SET status = %s
+               WHERE id = ANY(%s) AND status <> %s
+               RETURNING id""",
+            (body.status, body.ids, body.status),
+        ).fetchall()
+        updated = sorted(r["id"] for r in rows)
+        # the alerts_touch trigger already logged each status change; this
+        # records the bulk action itself
+        audit(conn, user["id"], "alert.bulk_status", None,
+              {"status": body.status, "count": len(updated), "ids": updated})
+    return {"updated": updated}
+
+
 class AlertPatch(BaseModel):
     status: Status | None = None
     assigned_to: str | None = Field(None, max_length=64)   # username, or "" to unassign

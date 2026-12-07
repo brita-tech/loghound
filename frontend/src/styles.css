@@ -224,3 +224,14 @@ textarea { resize: vertical; width: 100%; }
 }
 .login-card .logo { padding: 0; font-size: 20px; }
 .login-card label { display: flex; flex-direction: column; gap: 4px; color: var(--text-2); font-size: 12.5px; }
+
+/* ---- bulk actions ---- */
+.bulk-bar {
+  position: sticky; top: 8px; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid #338ced66; border-radius: var(--radius); padding: 10px 14px;
+}
+.bulk-bar b { margin-right: 8px; }
+.table .check { width: 32px; }
+.table .check input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
+.table tbody tr.selected { background: #338ced14; }
+.export-btn { margin-left: auto; }

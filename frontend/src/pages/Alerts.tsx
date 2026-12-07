@@ -1,7 +1,8 @@
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Card, Empty, ErrorBox, IpLink, Loading, Pagination, SeverityBadge, StatusBadge } from '../components/ui'
-import { qs, type AlertRow } from '../lib/api'
-import { fmtDuration, fmtNum, fmtTime } from '../lib/format'
+import { patch, qs, type AlertRow, type AlertStatus } from '../lib/api'
+import { STATUS_LABEL, fmtDuration, fmtNum, fmtTime } from '../lib/format'
 import { useApi } from '../lib/hooks'
 
 interface AlertPage { items: AlertRow[]; total: number; page: number; page_size: number }
@@ -19,7 +20,37 @@ export default function Alerts() {
     sort: params.get('sort') ?? 'severity',
     page: Number(params.get('page') ?? 1),
   }
-  const { data, error, loading } = useApi<AlertPage>(`/alerts${qs({ ...filters, page_size: 25 })}`)
+  const { data, error, loading, reload } = useApi<AlertPage>(`/alerts${qs({ ...filters, page_size: 25 })}`)
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkMsg, setBulkMsg] = useState<string | null>(null)
+
+  // a new page or new filters = a new set of rows, so drop the old selection
+  useEffect(() => setSelected(new Set()), [data])
+
+  const pageIds = data?.items.map((a) => a.id) ?? []
+  const allChecked = pageIds.length > 0 && pageIds.every((id) => selected.has(id))
+
+  function toggle(id: number) {
+    const next = new Set(selected)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelected(next)
+  }
+
+  async function bulkSet(status: AlertStatus) {
+    setBulkBusy(true)
+    setBulkMsg(null)
+    try {
+      const r = await patch<{ updated: number[] }>('/alerts', { ids: [...selected], status })
+      setBulkMsg(`${r.updated.length} alert${r.updated.length === 1 ? '' : 's'} marked ${STATUS_LABEL[status].toLowerCase()}.`)
+      reload()
+    } catch (e) {
+      setBulkMsg((e as Error).message)
+    } finally {
+      setBulkBusy(false)
+    }
+  }
   const rules = useApi<RuleOption[]>('/rules')
 
   function set(key: string, value: string) {
@@ -61,6 +92,17 @@ export default function Alerts() {
         {filters.ip && <button className="btn btn-ghost" onClick={() => set('ip', '')}>IP {filters.ip} ✕</button>}
       </div>
 
+      {selected.size > 0 && (
+        <div className="bulk-bar" role="region" aria-label="Bulk actions">
+          <b>{selected.size} selected</b>
+          <button className="btn" disabled={bulkBusy} onClick={() => bulkSet('investigating')}>Mark investigating</button>
+          <button className="btn" disabled={bulkBusy} onClick={() => bulkSet('resolved')}>Mark resolved</button>
+          <button className="btn" disabled={bulkBusy} onClick={() => bulkSet('false_positive')}>Mark false positive</button>
+          <button className="btn btn-ghost" onClick={() => setSelected(new Set())}>Clear</button>
+        </div>
+      )}
+      {bulkMsg && <div className="banner">{bulkMsg}</div>}
+
       <Card>
         {loading && !data ? <Loading /> : error ? <ErrorBox error={error} /> : !data?.items.length ? (
           <Empty>No alerts match these filters.</Empty>
@@ -69,13 +111,22 @@ export default function Alerts() {
             <table className="table clickable">
               <thead>
                 <tr>
+                  <th className="check">
+                    <input type="checkbox" aria-label="Select all alerts on this page" checked={allChecked}
+                           onChange={() => setSelected(allChecked ? new Set() : new Set(pageIds))} />
+                  </th>
                   <th>Severity</th><th>Rule</th><th>Source</th><th>First seen</th>
                   <th>Duration</th><th className="num">Events</th><th>Status</th><th>Assignee</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.map((a) => (
-                  <tr key={a.id} onClick={() => navigate(`/alerts/${a.id}`)}>
+                  <tr key={a.id} onClick={() => navigate(`/alerts/${a.id}`)}
+                      className={selected.has(a.id) ? 'selected' : ''}>
+                    <td className="check" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Select alert ${a.id}`}
+                             checked={selected.has(a.id)} onChange={() => toggle(a.id)} />
+                    </td>
                     <td><SeverityBadge severity={a.severity} /></td>
                     <td><Link className="link" to={`/alerts/${a.id}`} onClick={(e) => e.stopPropagation()}>{a.rule_name}</Link>
                       <div className="muted small">{a.mitre_technique}</div></td>
