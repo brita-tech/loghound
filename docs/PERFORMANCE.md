@@ -58,7 +58,7 @@ Hardware: a Windows laptop running Docker Desktop (WSL2), PostgreSQL 17 with def
 | Demo (scale 1) | 141k | 5.6 s | ~25k lines/s |
 | Scale 15 | 2.1M | 93.5 s | ~22.5k lines/s |
 
-Most of that time is Python regex parsing, not Postgres. `COPY` streams rows over the wire instead of sending 2.1M individual `INSERT`s. Detection on the full 2.1M events afterwards: ~3.9 s for all 7 rules, almost all of it the SQL-injection rule.
+Most of that time is Python regex parsing, not Postgres. `COPY` streams rows over the wire instead of sending 2.1M individual `INSERT`s. Re-running all 7 rules over the full 2.1M events: 3.2 s total (2.9 s of it the SQL-injection rule; every other rule takes under 0.35 s).
 
 ## Bugs found by testing at scale
 
