@@ -2,7 +2,7 @@
 # =============================================================================
 # Pull completed days of Cowrie honeypot logs and load them into LogHound.
 #
-#   HONEYPOT_HOST=<server-ip> bash tools/sync_honeypot.sh
+#   bash tools/sync_honeypot.sh            (server IP from HONEYPOT_HOST in .env)
 #
 # Safe to run as often as you like: each day's file is downloaded once and
 # loaded once (load_file --skip-loaded). Only ROTATED files are synced - today's
@@ -12,7 +12,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-HOST="${HONEYPOT_HOST:?set HONEYPOT_HOST to the honeypot server IP}"
+# the server IP comes from HONEYPOT_HOST, or from .env
+if [ -z "${HONEYPOT_HOST:-}" ] && [ -f .env ]; then
+    HONEYPOT_HOST="$(grep -E '^HONEYPOT_HOST=' .env | cut -d= -f2- || true)"
+fi
+HOST="${HONEYPOT_HOST:?set HONEYPOT_HOST (in .env or the environment) to the honeypot server IP}"
 SSH_USER="${HONEYPOT_USER:-azureuser}"
 PORT="${HONEYPOT_PORT:-22222}"
 KEY="${HONEYPOT_KEY:-$HOME/.ssh/loghound_honeypot}"

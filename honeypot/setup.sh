@@ -24,6 +24,13 @@ prepare() {
     apt-get install -y unattended-upgrades ufw docker.io
     dpkg-reconfigure -f noninteractive unattended-upgrades
 
+    # small VMs (~1 GB RAM): a 1 GB swap file keeps Docker + Cowrie from being OOM-killed
+    if ! swapon --show | grep -q . ; then
+        log "Adding a 1 GB swap file"
+        fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+        grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+
     log "Hardening the REAL ssh server (keys only, no root login) and adding port $ADMIN_PORT"
     cat > /etc/ssh/sshd_config.d/10-loghound.conf <<EOF
 # LogHound honeypot: real admin SSH. Port 22 stays until phase 2.
