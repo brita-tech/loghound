@@ -52,8 +52,7 @@ ORDER BY h.hour
 SEVERITY_SQL = """
 SELECT s.severity, count(a.id) AS count
 FROM (VALUES ('critical', 4), ('high', 3), ('medium', 2), ('low', 1)) AS s(severity, rank)
-LEFT JOIN detection_rules r ON r.severity = s.severity
-LEFT JOIN alerts a ON a.rule_id = r.id AND a.status IN ('open', 'investigating')
+LEFT JOIN v_alerts a ON a.severity = s.severity AND a.status IN ('open', 'investigating')   -- scored per alert
 GROUP BY s.severity, s.rank
 ORDER BY s.rank DESC
 """

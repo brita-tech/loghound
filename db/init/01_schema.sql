@@ -108,6 +108,7 @@ CREATE TABLE alerts (
     last_seen   TIMESTAMPTZ NOT NULL,
     event_count INT         NOT NULL CHECK (event_count > 0),
     details     JSONB       NOT NULL DEFAULT '{}',
+    severity    TEXT        CHECK (severity IN ('low', 'medium', 'high', 'critical')),  -- NULL = the rule's default
     status      TEXT        NOT NULL DEFAULT 'open'
                 CHECK (status IN ('open', 'investigating', 'resolved', 'false_positive')),
     assigned_to INT         REFERENCES app_users(id) ON DELETE SET NULL,

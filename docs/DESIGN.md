@@ -39,6 +39,19 @@ On real data, one alert per burst produced 571 alerts for 186 IPs (31 for one at
 > **Q: Why not just raise the threshold?**
 > Thresholds change *what* counts as an attack. Grouping changes how many times you're told about the *same* attack. Raising the threshold would hide slow attackers; grouping keeps every attack visible but reports it once. That's why production SIEMs have alert grouping or suppression.
 
+## 2c. Severity is scored per alert, not fixed per rule
+
+Originally every brute-force alert was "high" because severity belonged to the rule. On the real data that meant 373 identical "high" alerts, so severity couldn't help anyone prioritize. Now each detection function scores its own alerts from what the attack did, with thresholds taken from the real data's distribution:
+
+- **Brute force:** low under 100 attempts; medium at 100+ or 3+ bursts; high at 1,000+ or if any targeted username is a **real account** (one with a successful login). Guessing `root` on a server where root never logs in is noise; guessing `curi`, an actual user, means the attacker knows something.
+- **Password spray:** low; medium at 20+ usernames or 3+ sprays; high if a real account was targeted.
+- **Threat intel raises severity one level** if AbuseIPDB rates the IP known-bad (75%+). That happens in the `v_alerts` view at read time, so intel that arrives *after* detection still counts, with no re-scoring job.
+
+Result on the real data: 373 "high" became **23 high, 114 medium, 236 low**. Each alert stores a `severity_reason`, shown next to its badge.
+
+> **Q: Why compute the intel boost in the view instead of storing it?**
+> Enrichment runs separately from detection, and reputation changes over time. Storing the boosted severity would need a job to re-score alerts whenever intel changes. Computing it at read time from the cache is always current, and it's cheap: one indexed join on the primary key.
+
 ## 3. Idempotent, incremental detection
 
 - Every alert has a `dedupe_key` (rule + IP + burst start) with a `UNIQUE` constraint. Re-running a rule hits `ON CONFLICT` instead of creating a duplicate.

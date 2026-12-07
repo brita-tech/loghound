@@ -83,6 +83,7 @@ export default function Rules() {
             <div className="rule">
               <div className="rule-main">
                 <div className="row gap">
+                  <span className="muted small">default</span>
                   <SeverityBadge severity={r.severity} />
                   <h2 className="rule-name">{r.name}</h2>
                   <a className="mitre" href={mitreUrl(r.mitre_technique)} target="_blank" rel="noreferrer">

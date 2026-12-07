@@ -98,6 +98,44 @@ def test_login_from_neighbour_ip_after_subnet_brute_force_is_compromise(db, load
     assert alert["details"]["login_ip"] == "198.51.100.12"
 
 
+# --- severity is scored per alert --------------------------------------------------
+def test_small_brute_force_is_low(db, load):
+    load("ssh", _burst(0, n=20))
+    run_rule(db, "detect_ssh_brute_force")
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["severity"] == "low"   # the rule's default is "high"; this attack is small
+
+
+def test_large_brute_force_is_medium_then_high(db, load):
+    load("ssh", _burst(0, n=150))
+    run_rule(db, "detect_ssh_brute_force")
+    assert alerts_for(db, "ssh_brute_force")[0]["severity"] == "medium"
+    load("ssh", _burst(1000, n=900))                 # same campaign grows past 1,000
+    run_rule(db, "detect_ssh_brute_force")
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["severity"] == "high" and alert["severity_reason"] == "1,000+ attempts"
+
+
+def test_brute_force_on_a_real_account_is_high_even_if_small(db, load):
+    lines = [ssh(at(-86400), "Accepted password for nc_alice from 66.30.1.1 port 1 ssh2")]   # a real user
+    lines += [ssh(at(i * 5), "Failed password for nc_alice from 203.0.113.5 port 1 ssh2") for i in range(12)]
+    load("ssh", lines)
+    run_rule(db, "detect_ssh_brute_force")
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["severity"] == "high"
+    assert alert["details"]["real_accounts_targeted"] == ["nc_alice"]
+
+
+def test_known_bad_ip_raises_severity_one_level(db, load):
+    load("ssh", _burst(0, n=20, ip="8.8.4.4"))
+    run_rule(db, "detect_ssh_brute_force")
+    assert alerts_for(db, "ssh_brute_force")[0]["severity"] == "low"
+    # threat intel arrives AFTER detection - no re-scoring needed, the view applies it
+    db.execute("INSERT INTO ip_reputation (ip, abuse_confidence) VALUES ('8.8.4.4', 100)")
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["severity"] == "medium" and alert["intel_boosted"] is True
+
+
 def test_detection_is_idempotent(db, load):
     load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
     assert run_rule(db, "detect_ssh_brute_force") == 1

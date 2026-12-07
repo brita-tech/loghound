@@ -31,19 +31,41 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Alerts joined with their rule + assignee: what the Alerts page reads.
+-- Severity is scored per alert, not fixed per rule: the detection function
+-- stores a base severity from what the attack did (size, real accounts
+-- targeted), and threat intel raises it one level at read time when other
+-- organisations report the IP as known-bad - so enrichment that happens
+-- after detection still counts, with no re-scoring job.
+CREATE FUNCTION severity_rank(s text) RETURNS int LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE s WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END
+$$;
+CREATE FUNCTION severity_of_rank(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT (ARRAY['low', 'medium', 'high', 'critical'])[LEAST(GREATEST(n, 1), 4)]
+$$;
+
 CREATE VIEW v_alerts AS
-SELECT a.id, a.status, a.src_ip, a.username, a.first_seen, a.last_seen,
-       a.event_count, a.details, a.created_at, a.updated_at,
-       r.id AS rule_id, r.slug AS rule_slug, r.name AS rule_name,
-       r.severity, r.mitre_technique,
-       CASE r.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3
-                       WHEN 'medium' THEN 2 ELSE 1 END AS severity_rank,
+WITH scored AS (
+    SELECT a.*, r.slug, r.name, r.mitre_technique, r.severity AS rule_severity,
+           severity_rank(COALESCE(a.severity, r.severity))
+             + CASE WHEN rep.abuse_confidence >= 75 THEN 1 ELSE 0 END AS rank_now,
+           COALESCE(rep.abuse_confidence >= 75, false) AS intel_boosted
+    FROM alerts a
+    JOIN detection_rules r ON r.id = a.rule_id
+    LEFT JOIN ip_reputation rep ON rep.ip = a.src_ip
+)
+SELECT s.id, s.status, s.src_ip, s.username, s.first_seen, s.last_seen,
+       s.event_count, s.details, s.created_at, s.updated_at,
+       s.rule_id, s.slug AS rule_slug, s.name AS rule_name,
+       severity_of_rank(s.rank_now) AS severity, s.mitre_technique,
+       LEAST(s.rank_now, 4) AS severity_rank,
        u.username AS assigned_to,
-       a.src_network,
-       masklen(a.src_network) < CASE WHEN family(a.src_network) = 4 THEN 32 ELSE 128 END AS is_network
-FROM alerts a
-JOIN detection_rules r ON r.id = a.rule_id
-LEFT JOIN app_users u ON u.id = a.assigned_to;
+       s.src_network,
+       masklen(s.src_network) < CASE WHEN family(s.src_network) = 4 THEN 32 ELSE 128 END AS is_network,
+       COALESCE(s.severity, s.rule_severity) AS base_severity,
+       s.intel_boosted,
+       s.details->>'severity_reason' AS severity_reason
+FROM scored s
+LEFT JOIN app_users u ON u.id = s.assigned_to;
 
 -- Per-IP risk profile. Materialized because it aggregates the whole events
 -- table; refreshed CONCURRENTLY after each ingest so readers never block.

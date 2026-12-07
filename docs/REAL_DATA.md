@@ -14,6 +14,7 @@ The demo data is synthetic. To check that LogHound works on the real world, I ra
 | Distinct usernames tried | 1,751 |
 | Brute-force campaigns detected | 257, from 186 IPs (14 of them spanning several IPs in one /24) |
 | Password-spray campaigns detected | 116, from 83 IPs (63 of which also brute-forced) |
+| Severity (scored per alert) | 23 high, 114 medium, 236 low; no attacker targeted a real account |
 | Successful logins after an attack | **0**: no attacker got in |
 | Alerts on the 9 real users of the server | **0** false positives |
 

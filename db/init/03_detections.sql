@@ -26,7 +26,9 @@ DECLARE
     v_rule int := (SELECT id FROM detection_rules WHERE slug = 'ssh_brute_force');
     v_new  int;
 BEGIN
-    WITH failures AS (
+    WITH real_accounts AS (                       -- usernames that have ever logged in successfully
+        SELECT DISTINCT username FROM events WHERE event_type = 'auth_success' AND username IS NOT NULL
+    ), failures AS (
         SELECT src_ip, event_time, username,
                CASE WHEN event_time - LAG(event_time) OVER w <= interval '60 seconds'
                     THEN 0 ELSE 1 END AS starts_burst
@@ -88,22 +90,37 @@ BEGIN
         -- used a correlated subquery per campaign and took 9.4 s on the real data.)
         SELECT cb.net, cb.campaign_id,
                count(DISTINCT n.username)             AS distinct_users,
-               (array_agg(DISTINCT n.username))[1:10] AS sample_users
+               (array_agg(DISTINCT n.username))[1:10] AS sample_users,
+               count(DISTINCT ra.username)            AS real_accounts_targeted,
+               (array_agg(DISTINCT ra.username) FILTER (WHERE ra.username IS NOT NULL))[1:10] AS real_accounts
         FROM campaign_bursts cb
         JOIN numbered n ON n.src_ip = cb.src_ip AND n.burst_id = cb.burst_id
+        LEFT JOIN real_accounts ra ON ra.username = n.username
         GROUP BY cb.net, cb.campaign_id
     ), with_users AS (
-        SELECT c.*, u.distinct_users, u.sample_users, l.top_ip, l.ips
+        SELECT c.*, u.distinct_users, u.sample_users, u.real_accounts_targeted, u.real_accounts,
+               l.top_ip, l.ips,
+               -- severity from what the attack actually did (thresholds set from the real data:
+               -- 165 campaigns < 100 attempts, 69 at 100-999, 23 at 1,000+)
+               CASE WHEN u.real_accounts_targeted > 0 THEN 'high'
+                    WHEN c.attempts >= 1000          THEN 'high'
+                    WHEN c.attempts >= 100 OR c.bursts >= 3 THEN 'medium'
+                    ELSE 'low' END AS severity,
+               CASE WHEN u.real_accounts_targeted > 0 THEN 'Targeted real account(s) that have logged in before'
+                    WHEN c.attempts >= 1000          THEN '1,000+ attempts'
+                    WHEN c.attempts >= 100           THEN '100+ attempts'
+                    WHEN c.bursts >= 3               THEN 'Persistent: 3+ bursts'
+                    ELSE 'Fewer than 100 attempts against unknown accounts' END AS severity_reason
         FROM campaigns c
         JOIN campaign_users u USING (net, campaign_id)
         JOIN ip_lists l USING (net, campaign_id)
     ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, details)
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, severity, details)
         SELECT v_rule,
                'ssh_brute_force:' || net || ':' || extract(epoch FROM first_seen)::bigint,
                top_ip,
                CASE WHEN ip_count > 1 THEN net END,   -- one IP: the trigger narrows it to /32
-               first_seen, last_seen, attempts,
+               first_seen, last_seen, attempts, severity,
                jsonb_build_object(
                    'attempts', attempts,
                    'bursts', bursts,
@@ -111,10 +128,12 @@ BEGIN
                    'ips', to_jsonb(ips),
                    'distinct_users', distinct_users,
                    'sample_users', to_jsonb(sample_users),
-                   'peak_attempts_per_minute', round(peak_per_minute::numeric, 1))
+                   'real_accounts_targeted', to_jsonb(COALESCE(real_accounts, '{}')),
+                   'peak_attempts_per_minute', round(peak_per_minute::numeric, 1),
+                   'severity_reason', severity_reason)
         FROM with_users
         ON CONFLICT (dedupe_key) DO UPDATE
-            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network,
+            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network, severity = EXCLUDED.severity,
                 last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count
         RETURNING (xmax = 0) AS inserted          -- xmax = 0 => row was inserted, not updated
@@ -139,7 +158,9 @@ DECLARE
     v_rule int := (SELECT id FROM detection_rules WHERE slug = 'password_spray');
     v_new  int;
 BEGIN
-    WITH failures AS (
+    WITH real_accounts AS (
+        SELECT DISTINCT username FROM events WHERE event_type = 'auth_success' AND username IS NOT NULL
+    ), failures AS (
         SELECT src_ip, event_time, username,
                CASE WHEN event_time - LAG(event_time) OVER w <= interval '5 minutes'
                     THEN 0 ELSE 1 END AS starts_island
@@ -195,29 +216,44 @@ BEGIN
     ), campaign_users AS (                           -- one hash join, not a subquery per campaign
         SELECT ci.net, ci.campaign_id,
                count(DISTINCT n.username)             AS distinct_users,
-               (array_agg(DISTINCT n.username))[1:25] AS usernames
+               (array_agg(DISTINCT n.username))[1:25] AS usernames,
+               count(DISTINCT ra.username)            AS real_accounts_targeted,
+               (array_agg(DISTINCT ra.username) FILTER (WHERE ra.username IS NOT NULL))[1:10] AS real_accounts
         FROM campaign_islands ci
         JOIN numbered n ON n.src_ip = ci.src_ip AND n.island_id = ci.island_id
+        LEFT JOIN real_accounts ra ON ra.username = n.username
         GROUP BY ci.net, ci.campaign_id
-    ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, details)
-        SELECT v_rule,
-               'password_spray:' || c.net || ':' || extract(epoch FROM c.first_seen)::bigint,
-               l.top_ip,
-               CASE WHEN c.ip_count > 1 THEN c.net END,
-               c.first_seen, c.last_seen, c.attempts,
-               jsonb_build_object('sprays', c.sprays,
-                                  'attacking_ips', c.ip_count,
-                                  'ips', to_jsonb(l.ips),
-                                  'distinct_users', u.distinct_users,
-                                  'usernames', to_jsonb(u.usernames),
-                                  'duration_minutes',
-                                  round((extract(epoch FROM c.last_seen - c.first_seen) / 60)::numeric, 1))
+    ), scored AS (
+        SELECT c.*, u.distinct_users, u.usernames, u.real_accounts_targeted, u.real_accounts, l.top_ip, l.ips,
+               CASE WHEN u.real_accounts_targeted > 0 THEN 'high'
+                    WHEN u.distinct_users >= 20 OR c.sprays >= 3 THEN 'medium'
+                    ELSE 'low' END AS severity,
+               CASE WHEN u.real_accounts_targeted > 0 THEN 'Targeted real account(s) that have logged in before'
+                    WHEN u.distinct_users >= 20 THEN '20+ usernames tried'
+                    WHEN c.sprays >= 3 THEN 'Persistent: 3+ sprays'
+                    ELSE 'Small spray against unknown accounts' END AS severity_reason
         FROM campaigns c
         JOIN campaign_users u USING (net, campaign_id)
         JOIN ip_lists l USING (net, campaign_id)
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, severity, details)
+        SELECT v_rule,
+               'password_spray:' || net || ':' || extract(epoch FROM first_seen)::bigint,
+               top_ip,
+               CASE WHEN ip_count > 1 THEN net END,
+               first_seen, last_seen, attempts, severity,
+               jsonb_build_object('sprays', sprays,
+                                  'attacking_ips', ip_count,
+                                  'ips', to_jsonb(ips),
+                                  'distinct_users', distinct_users,
+                                  'usernames', to_jsonb(usernames),
+                                  'real_accounts_targeted', to_jsonb(COALESCE(real_accounts, '{}')),
+                                  'duration_minutes',
+                                  round((extract(epoch FROM last_seen - first_seen) / 60)::numeric, 1),
+                                  'severity_reason', severity_reason)
+        FROM scored
         ON CONFLICT (dedupe_key) DO UPDATE
-            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network,
+            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network, severity = EXCLUDED.severity,
                 last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count
         RETURNING (xmax = 0) AS inserted

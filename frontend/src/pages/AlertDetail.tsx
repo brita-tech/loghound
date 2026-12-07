@@ -7,7 +7,8 @@ import { EVENT_LABEL, STATUS_LABEL, fmtDuration, fmtNum, fmtTime, humanize, mitr
 import { useApi } from '../lib/hooks'
 
 interface AlertFull {
-  alert: AlertRow & { details: Record<string, unknown>; rule_description: string; created_at: string }
+  alert: AlertRow & { details: Record<string, unknown>; rule_description: string; created_at: string
+    severity_reason: string | null; intel_boosted: boolean; base_severity: AlertRow["severity"] }
   events: EventRow[]
   notes: { id: number; body: string; created_at: string; author: string }[]
   history: { action: string; details: Record<string, unknown>; created_at: string; actor: string | null }[]
@@ -63,6 +64,11 @@ export default function AlertDetail() {
         <div>
           <div className="row gap">
             <SeverityBadge severity={a.severity} />
+            {(a.severity_reason || a.intel_boosted) && (
+              <span className="muted small" title="Severity is scored from what this attack did">
+                {a.severity_reason}{a.intel_boosted && ` · raised from ${a.base_severity}: AbuseIPDB lists this IP as known-bad`}
+              </span>
+            )}
             <StatusBadge status={a.status} />
             <span className="muted">Alert #{a.id}</span>
           </div>

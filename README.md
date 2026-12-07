@@ -25,6 +25,8 @@ PostgreSQL · FastAPI (Python) · React + TypeScript · Docker · GitHub Actions
    | Web directory scanning | T1595.003 | Gaps-and-islands over a partial index on 404s, `mode() WITHIN GROUP` |
    | SQL injection attempts | T1190 | Regex behind a cheap keyword prefilter (10.6× faster, see [Performance](#performance)) |
 
+   **Severity is scored per alert**, not fixed per rule: a 20-attempt brute force is *low*, 1,000+ attempts or any attempt on a real account (one that has logged in before) is *high*, and AbuseIPDB marking the IP as known-bad raises it one level. Each alert says why.
+
 3. **Enriches with threat intel.** Alert IPs are checked against [AbuseIPDB](https://www.abuseipdb.com) (reports from thousands of organisations), cached in Postgres with a daily API budget, and folded into each IP's risk score.
 4. **Supports triage.** Analysts review alerts with their raw log evidence, change status (one at a time or in bulk), assign owners, add notes, and export filtered events to CSV. Every change lands in an append-only audit log.
 
