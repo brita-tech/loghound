@@ -1,0 +1,124 @@
+-- =============================================================================
+-- Views, materialized views, helper functions, and reference data
+-- =============================================================================
+
+-- Great-circle distance in km between two lat/lon points (haversine formula).
+CREATE FUNCTION haversine_km(lat1 float8, lon1 float8, lat2 float8, lon2 float8)
+RETURNS float8 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT 2 * 6371 * asin(sqrt(
+        power(sin(radians(lat2 - lat1) / 2), 2) +
+        cos(radians(lat1)) * cos(radians(lat2)) * power(sin(radians(lon2 - lon1) / 2), 2)
+    ))
+$$;
+
+-- Most specific GeoIP match for an address (longest-prefix match).
+CREATE FUNCTION geo_lookup(p_ip inet)
+RETURNS TABLE (country_code char(2), city text, latitude float8, longitude float8)
+LANGUAGE sql STABLE AS $$
+    SELECT g.country_code, g.city, g.latitude::float8, g.longitude::float8
+    FROM ip_geo g
+    WHERE p_ip <<= g.network
+    ORDER BY masklen(g.network) DESC
+    LIMIT 1
+$$;
+
+-- Alerts joined with their rule + assignee: what the Alerts page reads.
+CREATE VIEW v_alerts AS
+SELECT a.id, a.status, a.src_ip, a.username, a.first_seen, a.last_seen,
+       a.event_count, a.details, a.created_at, a.updated_at,
+       r.id AS rule_id, r.slug AS rule_slug, r.name AS rule_name,
+       r.severity, r.mitre_technique,
+       CASE r.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3
+                       WHEN 'medium' THEN 2 ELSE 1 END AS severity_rank,
+       u.username AS assigned_to
+FROM alerts a
+JOIN detection_rules r ON r.id = a.rule_id
+LEFT JOIN app_users u ON u.id = a.assigned_to;
+
+-- Per-IP risk profile. Materialized because it aggregates the whole events
+-- table; refreshed CONCURRENTLY after each ingest so readers never block.
+CREATE MATERIALIZED VIEW mv_ip_risk AS
+WITH ev AS (
+    SELECT src_ip,
+           count(*)                                                    AS total_events,
+           count(*) FILTER (WHERE event_type IN ('auth_failure', 'invalid_user')) AS auth_failures,
+           count(*) FILTER (WHERE event_type = 'auth_success')         AS auth_successes,
+           count(*) FILTER (WHERE http_status = 404)                   AS http_404s,
+           count(DISTINCT username)                                    AS distinct_users,
+           min(event_time)                                             AS first_seen,
+           max(event_time)                                             AS last_seen
+    FROM events
+    GROUP BY src_ip
+), al AS (
+    SELECT src_ip, count(*) AS alert_count, max(severity_rank) AS max_severity_rank
+    FROM v_alerts
+    WHERE src_ip IS NOT NULL
+    GROUP BY src_ip
+)
+SELECT ev.*,
+       COALESCE(al.alert_count, 0)       AS alert_count,
+       COALESCE(al.max_severity_rank, 0) AS max_severity_rank,
+       -- simple, explainable score from 0-100
+       LEAST(100, ROUND(
+             COALESCE(al.max_severity_rank, 0) * 15
+           + LEAST(25, ev.auth_failures / 4.0)
+           + LEAST(15, ev.http_404s / 10.0)
+           + CASE WHEN ev.auth_successes > 0 AND ev.auth_failures > 20 THEN 15 ELSE 0 END
+       ))::int AS risk_score
+FROM ev
+LEFT JOIN al USING (src_ip);
+
+CREATE UNIQUE INDEX idx_mv_ip_risk_ip ON mv_ip_risk (src_ip);   -- required for CONCURRENTLY
+CREATE INDEX idx_mv_ip_risk_score     ON mv_ip_risk (risk_score DESC);
+
+-- The app's DB role does not own the view, so refresh goes through a
+-- SECURITY DEFINER function with a pinned search_path (prevents hijacking).
+CREATE FUNCTION refresh_ip_risk() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    REFRESH MATERIALIZED VIEW CONCURRENTLY mv_ip_risk;
+END $$;
+REVOKE ALL ON FUNCTION refresh_ip_risk() FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Reference data
+-- ---------------------------------------------------------------------------
+INSERT INTO log_sources (name, source_type) VALUES
+    ('auth-server-01',  'ssh'),
+    ('web-frontend-01', 'web');
+
+-- Sample GeoIP table. These ranges are illustrative for the demo dataset, not
+-- an authoritative mapping. Swap in MaxMind GeoLite2 for real use.
+INSERT INTO ip_geo (network, country_code, city, latitude, longitude) VALUES
+    ('10.0.0.0/8',      'US', 'Atlanta (internal)', 33.74900, -84.38800),
+    ('24.50.0.0/16',    'US', 'Atlanta',            33.74900, -84.38800),
+    ('66.30.0.0/16',    'US', 'New York',           40.71280, -74.00600),
+    ('71.90.0.0/16',    'US', 'Buffalo',            42.88640, -78.87840),
+    ('98.40.0.0/16',    'US', 'San Francisco',      37.77490,-122.41940),
+    ('81.2.0.0/16',     'GB', 'London',             51.50740,  -0.12780),
+    ('85.140.0.0/16',   'RU', 'Moscow',             55.75580,  37.61730),
+    ('103.20.0.0/16',   'SG', 'Singapore',           1.35210, 103.81980),
+    ('177.10.0.0/16',   'BR', 'Sao Paulo',         -23.55050, -46.63330),
+    ('185.220.0.0/16',  'DE', 'Frankfurt',          50.11090,   8.68210),
+    ('45.95.0.0/16',    'NL', 'Amsterdam',          52.36760,   4.90410),
+    ('116.30.0.0/16',   'CN', 'Shenzhen',           22.54310, 114.05790);
+
+INSERT INTO detection_rules (slug, name, description, severity, mitre_technique, function_name) VALUES
+    ('ssh_brute_force', 'SSH brute force',
+     'A burst of 10+ failed SSH logins from one IP with less than 60 seconds between attempts.',
+     'high', 'T1110.001', 'detect_ssh_brute_force'),
+    ('password_spray', 'Password spraying',
+     'One IP failed to log in as 5+ different usernames within a 10-minute window.',
+     'high', 'T1110.003', 'detect_password_spray'),
+    ('compromise_after_brute_force', 'Successful login after brute force',
+     'An IP that triggered a brute-force alert logged in successfully within 30 minutes.',
+     'critical', 'T1078', 'detect_compromise_after_brute_force'),
+    ('impossible_travel', 'Impossible travel',
+     'The same user logged in from two locations that are too far apart to travel between in the time elapsed (> 900 km/h).',
+     'medium', 'T1078', 'detect_impossible_travel'),
+    ('web_scanning', 'Web directory scanning',
+     '30+ HTTP 404 responses to one IP within 5 minutes (content discovery / forced browsing).',
+     'medium', 'T1595.003', 'detect_web_scanning'),
+    ('sql_injection_attempt', 'SQL injection attempt',
+     'Request paths containing SQL injection payloads such as UNION SELECT, '' OR 1=1, or SLEEP().',
+     'high', 'T1190', 'detect_sql_injection');
