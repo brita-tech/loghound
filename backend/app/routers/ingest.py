@@ -15,6 +15,8 @@ router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 def upload(
     file: UploadFile = File(...),
     source_type: Literal["ssh", "web"] = Form(...),
+    # classic syslog timestamps have no year; this is the year of the FIRST line
+    start_year: int | None = Form(None, ge=1990, le=2100),
     user: dict = Depends(get_current_user),
 ):
     limit = settings.max_upload_mb * 1024 * 1024
@@ -27,7 +29,7 @@ def upload(
     lines = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace")
     with transaction(user_id=user["id"]) as conn:
         result = ingest_lines(conn, source_type=source_type, filename=file.filename or "upload.log",
-                              lines=lines, user_id=user["id"])
+                              lines=lines, user_id=user["id"], start_year=start_year)
         audit(conn, user["id"], "ingest.upload", f"batch:{result['batch_id']}",
               {"filename": file.filename, "parsed": result["parsed"], "new_alerts": result["new_alerts"]})
     return result

@@ -30,6 +30,7 @@ class ParsedEvent:
     http_status: int | None = None
     bytes_sent: int | None = None
     user_agent: str | None = None
+    repeat: int = 1  # >1 when rsyslog collapsed identical lines ("message repeated N times")
 
 
 # ---------------------------------------------------------------------------
@@ -49,6 +50,13 @@ _SSH_MESSAGES: list[tuple[re.Pattern[str], str]] = [
 # Note: sshd also logs "Invalid user X from IP" right before "Failed password for
 # invalid user X". We deliberately ignore the former so attempts aren't double counted.
 
+# rsyslog collapses identical consecutive messages into one line:
+#   "message repeated 5 times: [ Failed password for root from 1.2.3.4 port 42393 ssh2]"
+# In real logs these hide MORE failed attempts than the plain lines (see
+# docs/REAL_DATA.md), so the inner message is parsed and counted N times.
+_REPEATED = re.compile(r"^message repeated (?P<n>\d+) times: \[\s*(?P<inner>.*?)\s*\]$")
+MAX_REPEAT = 10_000  # sanity cap on attacker-influenced input
+
 
 def _parse_ssh_time(m: re.Match[str], default_year: int) -> datetime:
     if m["iso"]:
@@ -65,8 +73,12 @@ def parse_ssh_line(line: str, default_year: int | None = None) -> ParsedEvent | 
     m = _SSH_LINE.match(line)
     if not m:
         return None
+    msg, repeat = m["msg"], 1
+    rep = _REPEATED.match(msg)
+    if rep:
+        msg, repeat = rep["inner"], min(int(rep["n"]), MAX_REPEAT)
     for pattern, event_type in _SSH_MESSAGES:
-        mm = pattern.match(m["msg"])
+        mm = pattern.match(msg)
         if mm:
             ip = _clean_ip(mm["ip"])
             if ip is None:
@@ -77,6 +89,7 @@ def parse_ssh_line(line: str, default_year: int | None = None) -> ParsedEvent | 
                 src_ip=ip,
                 username=_clip(mm["user"]) or None,
                 raw=_clip(line),
+                repeat=repeat,
             )
     return None
 
@@ -126,6 +139,37 @@ def parse_line(source_type: str, line: str, default_year: int | None = None) -> 
     if source_type == "web":
         return parse_web_line(line)
     raise ValueError(f"unknown source_type: {source_type!r}")
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], start=1)}
+
+
+class LineParser:
+    """Parses a whole file line by line, tracking the year for classic syslog.
+
+    Classic syslog timestamps ("Dec 31 23:59:59") have no year. Files are in time
+    order, so when the month jumps backwards (Dec -> Jan) the year must have
+    rolled over. Found on the real Loghub dataset (Dec 10 - Jan 7): treating every
+    line as the same year put January BEFORE December.
+    """
+
+    def __init__(self, source_type: str, start_year: int | None = None):
+        if source_type not in ("ssh", "web"):
+            raise ValueError(f"unknown source_type: {source_type!r}")
+        self.source_type = source_type
+        self.year = start_year or datetime.now(timezone.utc).year
+        self._last_month: int | None = None
+
+    def __call__(self, line: str) -> ParsedEvent | None:
+        if self.source_type == "web":
+            return parse_web_line(line)   # web timestamps include the year
+        month = _MONTHS.get(line[:3])
+        if month is not None:             # classic syslog line
+            if self._last_month is not None and month < self._last_month - 6:
+                self.year += 1            # e.g. Dec (12) -> Jan (1)
+            self._last_month = month
+        return parse_ssh_line(line, self.year)
 
 
 def _clean_ip(value: str) -> str | None:

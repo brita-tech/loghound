@@ -11,7 +11,7 @@ from datetime import timedelta
 
 from psycopg import Connection
 
-from .parsers import parse_line
+from .parsers import LineParser
 
 COPY_SQL = """
 COPY events (batch_id, source_id, event_time, event_type, src_ip, username,
@@ -21,7 +21,7 @@ FROM STDIN
 
 
 def ingest_lines(conn: Connection, *, source_type: str, filename: str, lines: Iterable[str],
-                 user_id: int | None, run_rules: bool = True) -> dict:
+                 user_id: int | None, run_rules: bool = True, start_year: int | None = None) -> dict:
     started = time.perf_counter()
 
     source = conn.execute(
@@ -35,7 +35,8 @@ def ingest_lines(conn: Connection, *, source_type: str, filename: str, lines: It
         (source["id"], filename[:255], user_id),
     ).fetchone()["id"]
 
-    total = parsed = 0
+    parse = LineParser(source_type, start_year)
+    total = parsed = events = 0
     min_time = max_time = None
     # COPY streams rows to Postgres - roughly 10-50x faster than row-by-row INSERTs.
     with conn.cursor() as cur, cur.copy(COPY_SQL) as copy:
@@ -43,16 +44,20 @@ def ingest_lines(conn: Connection, *, source_type: str, filename: str, lines: It
             if not line.strip():
                 continue
             total += 1
-            ev = parse_line(source_type, line)
+            ev = parse(line)
             if ev is None:
                 continue
             parsed += 1
             min_time = ev.event_time if min_time is None else min(min_time, ev.event_time)
             max_time = ev.event_time if max_time is None else max(max_time, ev.event_time)
-            copy.write_row((
+            row = (
                 batch_id, source["id"], ev.event_time, ev.event_type, ev.src_ip, ev.username,
                 ev.http_method, ev.http_path, ev.http_status, ev.bytes_sent, ev.user_agent, ev.raw,
-            ))
+            )
+            # "message repeated N times" stands for N real attempts
+            for _ in range(ev.repeat):
+                copy.write_row(row)
+            events += ev.repeat
 
     conn.execute(
         "UPDATE ingest_batches SET line_count = %s, parsed_count = %s WHERE id = %s",
@@ -70,6 +75,7 @@ def ingest_lines(conn: Connection, *, source_type: str, filename: str, lines: It
         "lines": total,
         "parsed": parsed,
         "skipped": total - parsed,
+        "events": events,
         "first_event": min_time,
         "last_event": max_time,
         "load_ms": load_ms,

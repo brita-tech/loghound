@@ -69,6 +69,43 @@ def test_nul_bytes_and_huge_fields_are_sanitized():
     assert "\x00" not in ev.user_agent and len(ev.user_agent) <= 2048
 
 
+# --- real-world quirks found in the Loghub dataset ---------------------------------
+def test_rsyslog_repeated_message_counts_every_attempt():
+    ev = parse_ssh_line("Dec 10 07:13:56 LabSZ sshd[24227]: message repeated 5 times: "
+                        "[ Failed password for root from 5.36.59.76 port 42393 ssh2]", default_year=2017)
+    assert ev.event_type == "auth_failure" and ev.username == "root" and ev.src_ip == "5.36.59.76"
+    assert ev.repeat == 5
+
+
+def test_repeat_count_is_capped():
+    ev = parse_ssh_line("Dec 10 07:13:56 h sshd[1]: message repeated 99999999 times: "
+                        "[ Failed password for root from 5.36.59.76 port 1 ssh2]", default_year=2017)
+    assert ev.repeat == 10_000
+
+
+def test_normal_line_has_repeat_one():
+    ev = parse_ssh_line("Dec 10 07:13:56 h sshd[1]: Failed password for root from 5.36.59.76 port 1 ssh2",
+                        default_year=2017)
+    assert ev.repeat == 1
+
+
+def test_line_parser_rolls_year_over_from_december_to_january():
+    from app.parsers import LineParser
+    parse = LineParser("ssh", start_year=2017)
+    dec = parse("Dec 31 23:59:58 h sshd[1]: Failed password for root from 1.2.3.4 port 1 ssh2")
+    jan = parse("Jan  1 00:00:02 h sshd[1]: Failed password for root from 1.2.3.4 port 1 ssh2")
+    assert (dec.event_time.year, jan.event_time.year) == (2017, 2018)
+    assert jan.event_time > dec.event_time
+
+
+def test_line_parser_does_not_roll_over_on_normal_month_change():
+    from app.parsers import LineParser
+    parse = LineParser("ssh", start_year=2017)
+    parse("Mar 31 23:59:58 h sshd[1]: Failed password for root from 1.2.3.4 port 1 ssh2")
+    apr = parse("Apr  1 00:00:02 h sshd[1]: Failed password for root from 1.2.3.4 port 1 ssh2")
+    assert apr.event_time.year == 2017
+
+
 def test_unknown_source_type_raises():
     with pytest.raises(ValueError):
         parse_line("windows", "anything")
