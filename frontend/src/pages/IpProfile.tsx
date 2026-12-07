@@ -1,8 +1,9 @@
 import { Link, useParams } from 'react-router-dom'
+import { IntelCard } from '../components/Intel'
 import { Card, ErrorBox, Kpi, Loading, RiskBar, SeverityBadge, StatusBadge } from '../components/ui'
-import type { AlertStatus, Severity } from '../lib/api'
+import type { AlertStatus, Intel, Severity } from '../lib/api'
 import { qs } from '../lib/api'
-import { EVENT_LABEL, fmtNum, fmtTime } from '../lib/format'
+import { EVENT_LABEL, fmtLocation, fmtNum, fmtTime } from '../lib/format'
 import { useApi } from '../lib/hooks'
 
 interface Profile {
@@ -10,7 +11,9 @@ interface Profile {
     ip: string; risk_score: number; total_events: number; auth_failures: number; auth_successes: number
     http_404s: number; distinct_users: number; alert_count: number; first_seen: string; last_seen: string
   }
-  geo: { country_code: string; city: string } | null
+  geo: { country_code: string; city: string | null } | null
+  intel: Intel | null
+  private: boolean
   alerts: { id: number; rule_name: string; severity: Severity; status: AlertStatus; first_seen: string; event_count: number }[]
   heatmap: { dow: number; hour: number; count: number }[]
   breakdown: { event_type: string; count: number; pct: number }[]
@@ -25,7 +28,7 @@ const RAMP = ['#0e3d7e', '#1757ac', '#2370cd', '#338ced', '#6aabf1', '#9dc8f7']
 
 export default function IpProfile() {
   const { ip } = useParams()
-  const { data, error, loading } = useApi<Profile>(`/ips/${encodeURIComponent(ip ?? '')}`)
+  const { data, error, loading, setData } = useApi<Profile>(`/ips/${encodeURIComponent(ip ?? '')}`)
   if (loading && !data) return <Loading />
   if (error) return <ErrorBox error={error} />
   if (!data) return null
@@ -40,7 +43,7 @@ export default function IpProfile() {
       <header className="page-head">
         <div>
           <h1 className="mono">{p.ip}</h1>
-          <span className="muted">{data.geo ? `${data.geo.city}, ${data.geo.country_code}` : 'Location unknown'}
+          <span className="muted">{fmtLocation(data.geo?.city, data.geo?.country_code ?? data.intel?.country_code) ?? 'Location unknown'}
             {' · '}active {fmtTime(p.first_seen)} → {fmtTime(p.last_seen)}</span>
         </div>
         <div className="row gap">
@@ -109,6 +112,8 @@ export default function IpProfile() {
         </div>
 
         <div className="stack">
+          <IntelCard ip={p.ip} intel={data.intel} isPrivate={data.private}
+                     onChange={(intel) => setData({ ...data, intel })} />
           <Card title="Alerts">
             {data.alerts.length === 0 ? <p className="muted small">No alerts for this IP.</p> : (
               <ul className="alert-feed">

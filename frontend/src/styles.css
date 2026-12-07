@@ -235,3 +235,7 @@ textarea { resize: vertical; width: 100%; }
 .table .check input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
 .table tbody tr.selected { background: #338ced14; }
 .export-btn { margin-left: auto; }
+
+/* ---- threat intel ---- */
+.intel-score { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.intel-details { margin-top: 4px; }

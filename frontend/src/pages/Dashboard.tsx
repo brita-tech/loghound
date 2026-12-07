@@ -3,21 +3,22 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
+import { AbuseBadge } from '../components/Intel'
 import { Card, ErrorBox, IpLink, Kpi, Loading, RiskBar, SeverityBadge, StatusBadge } from '../components/ui'
 import type { AlertStatus, Severity } from '../lib/api'
-import { fmtCompact, fmtDay, fmtNum, fmtTime, humanize, mitreUrl, timeAgo } from '../lib/format'
+import { fmtCompact, fmtDay, fmtLocation, fmtNum, fmtTime, humanize, mitreUrl, timeAgo } from '../lib/format'
 import { useApi } from '../lib/hooks'
 
 interface Overview {
   kpis: {
     total_events: number; unique_ips: number; open_alerts: number; critical_open: number
-    high_risk_ips: number; auth_failure_pct: number | null; latest_event: string | null
+    high_risk_ips: number; known_bad_ips: number; auth_failure_pct: number | null; latest_event: string | null
   }
   timeline: { hour: string; auth_success: number; auth_failure: number; http_requests: number; alerts: number }[]
   by_severity: { severity: Severity; count: number }[]
   by_rule: { slug: string; name: string; mitre_technique: string; severity: Severity; count: number }[]
-  top_ips: { ip: string; risk_score: number; total_events: number; alert_count: number; city: string | null; country_code: string | null }[]
-  countries: { country_code: string; city: string; alerts: number; ips: number }[]
+  top_ips: { ip: string; risk_score: number; total_events: number; alert_count: number; abuse_confidence: number | null; city: string | null; country_code: string | null }[]
+  countries: { country_code: string; city: string | null; alerts: number; ips: number }[]
   recent_alerts: { id: number; rule_name: string; severity: Severity; src_ip: string | null; username: string | null; status: AlertStatus; first_seen: string }[]
 }
 
@@ -55,6 +56,7 @@ export default function Dashboard() {
         <Kpi label="Critical open" value={fmtNum(k.critical_open)} tone={k.critical_open ? 'critical' : undefined}
              hint={k.critical_open ? <Link className="link" to="/alerts?severity=critical">Review now</Link> : 'None'} />
         <Kpi label="High-risk IPs" value={fmtNum(k.high_risk_ips)} hint="Risk score 50 or higher" />
+        <Kpi label="Known-bad IPs" value={fmtNum(k.known_bad_ips)} hint="AbuseIPDB confidence 75%+" />
         <Kpi label="SSH login failure rate" value={`${k.auth_failure_pct ?? 0}%`} />
       </div>
 
@@ -122,7 +124,7 @@ export default function Dashboard() {
             <tbody>
               {data.countries.map((c) => (
                 <tr key={`${c.country_code}-${c.city}`}>
-                  <td><span className="cc">{c.country_code}</span> {c.city}</td>
+                  <td><span className="cc">{c.country_code}</span> {fmtLocation(c.city, c.country_code) ?? 'Unknown'}</td>
                   <td className="muted small">{c.ips} IP{c.ips === 1 ? '' : 's'}</td>
                   <td className="num">{c.alerts} alert{c.alerts === 1 ? '' : 's'}</td>
                 </tr>
@@ -135,13 +137,14 @@ export default function Dashboard() {
       <div className="grid-2">
         <Card title="Highest-risk IPs" actions={<Link className="link small" to="/ips">All IPs</Link>}>
           <table className="table">
-            <thead><tr><th>IP</th><th>Location</th><th>Risk</th><th className="num">Alerts</th><th className="num">Events</th></tr></thead>
+            <thead><tr><th>IP</th><th>Location</th><th>Risk</th><th>Reputation</th><th className="num">Alerts</th><th className="num">Events</th></tr></thead>
             <tbody>
               {data.top_ips.map((ip) => (
                 <tr key={ip.ip}>
                   <td><IpLink ip={ip.ip} /></td>
-                  <td>{ip.city ? `${ip.city}, ${ip.country_code}` : <span className="muted">Unknown</span>}</td>
+                  <td>{fmtLocation(ip.city, ip.country_code) ?? <span className="muted">Unknown</span>}</td>
                   <td><RiskBar score={ip.risk_score} /></td>
+                  <td><AbuseBadge score={ip.abuse_confidence} /></td>
                   <td className="num">{ip.alert_count}</td>
                   <td className="num">{fmtNum(ip.total_events)}</td>
                 </tr>

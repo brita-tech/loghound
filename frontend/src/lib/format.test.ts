@@ -31,3 +31,13 @@ describe('qs', () => {
     expect(qs({})).toBe('')
   })
 })
+
+describe('fmtLocation', () => {
+  it('prefers city + country, falls back to the country name, then null', async () => {
+    const { fmtLocation } = await import('./format')
+    expect(fmtLocation('New York', 'US')).toBe('New York, US')
+    expect(fmtLocation(null, 'CN')).toBe('China')
+    expect(fmtLocation(null, '??')).toBeNull()
+    expect(fmtLocation(null, null)).toBeNull()
+  })
+})

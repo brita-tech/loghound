@@ -52,3 +52,18 @@ export function mitreUrl(technique: string): string {
 /** snake_case key -> "Sentence case" label */
 export const humanize = (key: string) =>
   key.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+
+const countryNames = new Intl.DisplayNames(['en'], { type: 'region' })
+
+/** "New York, US" / "China" (country only, e.g. from threat intel) / null */
+export function fmtLocation(city: string | null | undefined, countryCode: string | null | undefined): string | null {
+  if (city && countryCode) return `${city}, ${countryCode}`
+  if (countryCode && countryCode !== '??') {
+    try {
+      return countryNames.of(countryCode.trim()) ?? countryCode
+    } catch {
+      return countryCode
+    }
+  }
+  return city ?? null
+}

@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { IntelCard } from '../components/Intel'
 import { Card, DetailsList, ErrorBox, IpLink, Loading, SeverityBadge, StatusBadge } from '../components/ui'
-import { patch, post, type AlertRow, type AlertStatus, type EventRow, type User } from '../lib/api'
+import { patch, post, type AlertRow, type AlertStatus, type EventRow, type Intel, type User } from '../lib/api'
 import { EVENT_LABEL, STATUS_LABEL, fmtDuration, fmtNum, fmtTime, humanize, mitreUrl } from '../lib/format'
 import { useApi } from '../lib/hooks'
 
@@ -11,6 +12,8 @@ interface AlertFull {
   notes: { id: number; body: string; created_at: string; author: string }[]
   history: { action: string; details: Record<string, unknown>; created_at: string; actor: string | null }[]
   related: { id: number; rule_name: string; severity: AlertRow['severity']; status: AlertStatus; first_seen: string }[]
+  intel: Intel | null
+  ip_private: boolean | null
 }
 
 export default function AlertDetail() {
@@ -104,6 +107,10 @@ export default function AlertDetail() {
         </div>
 
         <div className="stack">
+          {a.src_ip && (
+            <IntelCard ip={a.src_ip} intel={data.intel} isPrivate={data.ip_private ?? false} compact
+                       onChange={(intel) => setData({ ...data, intel })} />
+          )}
           <Card title="Triage">
             <label className="field">
               Status

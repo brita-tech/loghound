@@ -83,3 +83,18 @@ export interface EventRow {
   http_status: number | null
   raw: string
 }
+
+export interface Intel {
+  ip: string
+  abuse_confidence: number | null
+  total_reports: number | null
+  distinct_reporters: number | null
+  country_code: string | null
+  isp: string | null
+  domain: string | null
+  usage_type: string | null
+  is_tor: boolean | null
+  last_reported_at: string | null
+  checked_at: string
+  stale: boolean
+}

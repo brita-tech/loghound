@@ -125,7 +125,8 @@ def get_alert(alert_id: int, _user: dict = Depends(get_current_user)):
                  if alert["src_ip"] and threat_intel.is_public(alert["src_ip"]) else None)
 
     return {"alert": alert, "events": events, "notes": notes, "history": history, "related": related,
-            "intel": intel}
+            "intel": intel,
+            "ip_private": (not threat_intel.is_public(alert["src_ip"])) if alert["src_ip"] else None}
 
 
 class BulkPatch(BaseModel):
