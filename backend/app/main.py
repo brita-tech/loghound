@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 
 from .config import settings
 from .db import pool
-from .routers import admin, alerts, auth, events, ingest, ips, rules, stats
+from .routers import admin, alerts, auth, events, ingest, intel, ips, rules, stats
 from .security import hash_password
 
 log = logging.getLogger("loghound")
@@ -36,7 +36,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="LogHound API", version="1.0.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 
-for r in (auth, stats, events, alerts, rules, ips, ingest, admin):
+for r in (auth, stats, events, alerts, rules, ips, ingest, intel, admin):
     app.include_router(r.router)
 
 

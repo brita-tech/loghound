@@ -13,6 +13,7 @@ SELECT
     (SELECT count(*) FROM v_alerts
       WHERE severity = 'critical' AND status IN ('open', 'investigating'))       AS critical_open,
     (SELECT count(*) FROM mv_ip_risk WHERE risk_score >= 50)                     AS high_risk_ips,
+    (SELECT count(*) FROM ip_reputation WHERE abuse_confidence >= 75)            AS known_bad_ips,
     (SELECT round(100.0 * count(*) FILTER (WHERE event_type <> 'auth_success')
                   / NULLIF(count(*), 0), 1)
        FROM events WHERE event_type <> 'http_request')                           AS auth_failure_pct,
@@ -67,7 +68,7 @@ ORDER BY count DESC, r.id
 
 TOP_IPS_SQL = """
 SELECT host(m.src_ip) AS ip, m.risk_score, m.total_events, m.auth_failures, m.http_404s,
-       m.alert_count, g.city, g.country_code
+       m.alert_count, m.abuse_confidence, g.city, g.country_code
 FROM mv_ip_risk m
 LEFT JOIN LATERAL geo_lookup(m.src_ip) g ON true
 ORDER BY m.risk_score DESC, m.alert_count DESC, m.total_events DESC
@@ -76,7 +77,7 @@ LIMIT 8
 
 # Which countries attacks come from: alert IPs joined to GeoIP, ranked.
 COUNTRIES_SQL = """
-SELECT COALESCE(g.country_code, '??') AS country_code, COALESCE(g.city, 'Unknown') AS city,
+SELECT COALESCE(g.country_code, '??') AS country_code, g.city,
        count(DISTINCT a.id) AS alerts, count(DISTINCT a.src_ip) AS ips,
        RANK() OVER (ORDER BY count(DISTINCT a.id) DESC) AS rank
 FROM alerts a

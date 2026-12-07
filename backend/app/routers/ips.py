@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import sql
 
+from .. import threat_intel
 from ..db import pool
 from ..security import get_current_user
 
@@ -14,17 +15,18 @@ IP_SORTS = {
     "events":   sql.SQL("total_events DESC"),
     "failures": sql.SQL("auth_failures DESC"),
     "recent":   sql.SQL("last_seen DESC"),
+    "abuse":    sql.SQL("abuse_confidence DESC NULLS LAST, risk_score DESC"),
 }
 
 
 @router.get("")
-def list_ips(sort: Literal["risk", "events", "failures", "recent"] = "risk",
+def list_ips(sort: Literal["risk", "events", "failures", "recent", "abuse"] = "risk",
              min_risk: int = Query(0, ge=0, le=100),
              limit: int = Query(50, ge=1, le=200)):
     query = sql.SQL("""
         SELECT host(m.src_ip) AS ip, m.risk_score, m.total_events, m.auth_failures, m.auth_successes,
                m.http_404s, m.distinct_users, m.alert_count, m.first_seen, m.last_seen,
-               g.city, g.country_code
+               m.abuse_confidence, g.city, g.country_code
         FROM mv_ip_risk m
         LEFT JOIN LATERAL geo_lookup(m.src_ip) g ON true
         WHERE m.risk_score >= %s
@@ -53,6 +55,7 @@ def ip_profile(ip: str):
             raise HTTPException(404, "No events from this IP")
 
         geo = conn.execute("SELECT * FROM geo_lookup(%s::inet)", (ip,)).fetchone()
+        intel = threat_intel.get_cached(conn, ip)
         alerts = conn.execute(
             """SELECT id, rule_name, severity, status, first_seen, event_count
                FROM v_alerts WHERE src_ip = %s::inet ORDER BY first_seen DESC""",
@@ -88,5 +91,6 @@ def ip_profile(ip: str):
             (ip,),
         ).fetchall()
 
-    return {"profile": profile, "geo": geo, "alerts": alerts, "heatmap": heatmap,
+    return {"profile": profile, "geo": geo, "intel": intel, "private": not threat_intel.is_public(ip),
+            "alerts": alerts, "heatmap": heatmap,
             "breakdown": breakdown, "usernames": usernames, "paths": paths}

@@ -164,3 +164,26 @@ END $$;
 
 CREATE TRIGGER audit_immutable BEFORE UPDATE OR DELETE ON audit_log
 FOR EACH ROW EXECUTE FUNCTION trg_audit_immutable();
+
+-- ---------------------------------------------------------------------------
+-- Threat intelligence cache (AbuseIPDB). One row per IP, refreshed after a TTL,
+-- so repeated views of the same attacker never spend API quota twice.
+-- ---------------------------------------------------------------------------
+CREATE TABLE ip_reputation (
+    ip                 INET        PRIMARY KEY,
+    source             TEXT        NOT NULL DEFAULT 'abuseipdb',
+    abuse_confidence   SMALLINT    CHECK (abuse_confidence BETWEEN 0 AND 100),
+    total_reports      INT         CHECK (total_reports >= 0),
+    distinct_reporters INT         CHECK (distinct_reporters >= 0),
+    country_code       CHAR(2),
+    isp                TEXT,
+    domain             TEXT,
+    usage_type         TEXT,
+    is_tor             BOOLEAN,
+    last_reported_at   TIMESTAMPTZ,
+    checked_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    raw                JSONB       NOT NULL DEFAULT '{}'
+);
+-- the daily API budget is counted from this table (survives restarts, works
+-- across several API instances - unlike an in-memory counter)
+CREATE INDEX idx_ip_reputation_checked ON ip_reputation (checked_at);

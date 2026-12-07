@@ -44,3 +44,22 @@ def web(t: datetime, ip: str, path: str, status: int = 200, ua: str = "test") ->
 
 def at(seconds: float) -> datetime:
     return T0 + timedelta(seconds=seconds)
+
+
+@pytest.fixture(scope="session")
+def client():
+    """One app instance for the whole test run. (The DB pool can't be reopened
+    after the app shuts down, so every API test module shares this client.)"""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def login(client, role):
+    client.cookies.clear()
+    password = os.environ["ADMIN_PASSWORD" if role == "admin" else "ANALYST_PASSWORD"]
+    r = client.post("/api/auth/login", json={"username": role, "password": password})
+    assert r.status_code == 200, r.text
+    return r

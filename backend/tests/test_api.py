@@ -2,30 +2,14 @@
 
 These run against the real database (seeded admin/analyst users).
 """
-import os
 
 import pytest
 
-from .conftest import requires_db
+from .conftest import login, requires_db
 
 pytestmark = requires_db
 
 
-@pytest.fixture(scope="module")
-def client():
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-    with TestClient(app) as c:
-        yield c
-
-
-def login(client, role):
-    password = os.environ["ADMIN_PASSWORD" if role == "admin" else "ANALYST_PASSWORD"]
-    client.cookies.clear()
-    r = client.post("/api/auth/login", json={"username": role, "password": password})
-    assert r.status_code == 200, r.text
-    return r
 
 
 def test_protected_routes_require_login(client):

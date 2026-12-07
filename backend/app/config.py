@@ -19,6 +19,9 @@ class Settings:
     admin_password: str | None
     analyst_password: str | None
     max_upload_mb: int
+    abuseipdb_api_key: str | None
+    intel_daily_budget: int
+    intel_ttl_hours: int
 
 
 def load_settings() -> Settings:
@@ -33,6 +36,10 @@ def load_settings() -> Settings:
         admin_password=os.environ.get("ADMIN_PASSWORD"),
         analyst_password=os.environ.get("ANALYST_PASSWORD"),
         max_upload_mb=int(os.environ.get("MAX_UPLOAD_MB", "50")),
+        # optional: threat intel is simply off without a key
+        abuseipdb_api_key=os.environ.get("ABUSEIPDB_API_KEY") or None,
+        intel_daily_budget=int(os.environ.get("INTEL_DAILY_BUDGET", "900")),   # free tier: 1,000/day
+        intel_ttl_hours=int(os.environ.get("INTEL_TTL_HOURS", "24")),
     )
 
 

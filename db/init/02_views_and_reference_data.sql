@@ -12,13 +12,21 @@ RETURNS float8 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- Most specific GeoIP match for an address (longest-prefix match).
+-- Falls back to the country from threat intel (AbuseIPDB) when the GeoIP table
+-- has no entry - country only, so city/lat/lon are NULL and distance-based
+-- rules (impossible travel) skip it, while country-based rules still work.
 CREATE FUNCTION geo_lookup(p_ip inet)
 RETURNS TABLE (country_code char(2), city text, latitude float8, longitude float8)
 LANGUAGE sql STABLE AS $$
-    SELECT g.country_code, g.city, g.latitude::float8, g.longitude::float8
-    FROM ip_geo g
-    WHERE p_ip <<= g.network
-    ORDER BY masklen(g.network) DESC
+    (SELECT g.country_code, g.city, g.latitude::float8, g.longitude::float8
+     FROM ip_geo g
+     WHERE p_ip <<= g.network
+     ORDER BY masklen(g.network) DESC
+     LIMIT 1)
+    UNION ALL
+    (SELECT r.country_code, NULL::text, NULL::float8, NULL::float8
+     FROM ip_reputation r
+     WHERE r.ip = p_ip AND r.country_code IS NOT NULL)
     LIMIT 1
 $$;
 
@@ -58,15 +66,19 @@ WITH ev AS (
 SELECT ev.*,
        COALESCE(al.alert_count, 0)       AS alert_count,
        COALESCE(al.max_severity_rank, 0) AS max_severity_rank,
+       rep.abuse_confidence,
        -- simple, explainable score from 0-100
        LEAST(100, ROUND(
              COALESCE(al.max_severity_rank, 0) * 15
            + LEAST(25, ev.auth_failures / 4.0)
            + LEAST(15, ev.http_404s / 10.0)
            + CASE WHEN ev.auth_successes > 0 AND ev.auth_failures > 20 THEN 15 ELSE 0 END
+           -- outside threat intel: other organisations have reported this IP
+           + COALESCE(rep.abuse_confidence, 0) / 5.0
        ))::int AS risk_score
 FROM ev
-LEFT JOIN al USING (src_ip);
+LEFT JOIN al USING (src_ip)
+LEFT JOIN ip_reputation rep ON rep.ip = ev.src_ip;
 
 CREATE UNIQUE INDEX idx_mv_ip_risk_ip ON mv_ip_risk (src_ip);   -- required for CONCURRENTLY
 CREATE INDEX idx_mv_ip_risk_score     ON mv_ip_risk (risk_score DESC);

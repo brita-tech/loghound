@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import sql
 from pydantic import BaseModel, Field
 
+from .. import threat_intel
 from ..db import audit, pool, transaction
 from ..security import get_current_user
 
@@ -120,7 +121,11 @@ def get_alert(alert_id: int, _user: dict = Depends(get_current_user)):
             (alert["src_ip"], alert_id),
         ).fetchall() if alert["src_ip"] else []
 
-    return {"alert": alert, "events": events, "notes": notes, "history": history, "related": related}
+        intel = (threat_intel.get_cached(conn, alert["src_ip"])
+                 if alert["src_ip"] and threat_intel.is_public(alert["src_ip"]) else None)
+
+    return {"alert": alert, "events": events, "notes": notes, "history": history, "related": related,
+            "intel": intel}
 
 
 class BulkPatch(BaseModel):
