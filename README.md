@@ -32,6 +32,7 @@ LogHound was run on **655,146 lines from a real internet-facing SSH server** ([L
 
 - **93.9% of attempts targeted `root`**; one IP tried it 86,294 times
 - **0 false positives** on the server's 9 real users, and **0 compromises**
+- **Threat intel today:** 93% of attempts came from Chinese IPs, 39% of attacker IPs are rented cloud servers (DigitalOcean the most common), and 204 of 206 attacker IPs from 2018 are clean on AbuseIPDB now, which shows how quickly IP reputation expires
 - The real data exposed **3 bugs the synthetic data never did**, all fixed: rsyslog's `message repeated N times` lines hid 184,011 attempts (53% of the total), January timestamps sorted before December's, and per-burst alerting buried analysts in 571 alerts. Grouping bursts into campaigns cut that to **306 (−46%)**
 
 | Alert detail with raw log evidence | IP profile with activity heatmap |

@@ -69,10 +69,31 @@ Attackers don't pause for minutes; they come back session after session for days
 
 **Result: 571 → 306 alerts (−46%), and the worst IP went from 31 alerts to 11.** Each alert now says how many bursts it covers. My first implementation took 9.4 s on this data (a correlated subquery per campaign). Rewriting it as one hash join brought it to 0.58 s.
 
+## Threat intel: what AbuseIPDB says about these attackers today
+
+I checked all **206 IPs that raised an alert** against [AbuseIPDB](https://www.abuseipdb.com) in December 2026, about nine years after the attacks. It took 206 of the day's 900 lookups and ~90 seconds; the results are cached for 24 h.
+
+**Reputation expires.** 204 of 206 IPs come back with a confidence score of 0 today, and only 18 were reported at all in the past year. That includes every one of the 10 heaviest attackers (up to 86,294 attempts each). Home ISP addresses get reassigned and cloud servers get recycled, so an IP that was attacking in 2018 now belongs to someone else. **IP blocklists are perishable**, and checking an IP is only meaningful close to when it attacked. That's why LogHound stores *when* each lookup happened and re-checks after 24 h.
+
+**Where the attacks came from** (country from AbuseIPDB, which also fills in the dashboard's map table, since these IPs aren't in the sample GeoIP table):
+
+| Country | Attacking IPs | Share of IPs | Attempts | Share of attempts |
+|---|---|---|---|---|
+| China | 90 | 44% | 321,823 | **93%** |
+| United States | 25 | 12% | 1,449 | 0.4% |
+| Netherlands | 11 | 5% | 217 | 0.1% |
+| Vietnam | 10 | 5% | 1,743 | 0.5% |
+| Italy | 9 | 4% | 607 | 0.2% |
+
+The breadth of the attack is global, but its volume is not: Chinese IPs (mostly CHINANET provincial networks) made 93% of all attempts. Attacks from elsewhere were short probes.
+
+**Many attackers rent their servers.** 80 of the IPs (39%) are data-center or hosting addresses, not home connections. **DigitalOcean is the single most common network** (21 IPs), and two of its addresses (`159.89.38.66`, `165.227.124.44`) were *still being reported by other organisations this month*. They're probably not the same attacker as in 2018, but the same kind of cheap rented server.
+
 ## Still open
 
 - **Password sprays aren't grouped yet:** 195 alerts from 83 IPs. The same campaign approach would apply.
-- **No real geolocation:** these IPs aren't in the sample GeoIP table, so the location-based rules (impossible travel, new country) can't fire. The threat-intel lookup (AbuseIPDB) adds each attacker's country.
+- **Location-based rules can't fire here:** impossible travel needs coordinates, and the 182 successful logins came from IPs without alerts, so they weren't enriched. A real GeoIP database (MaxMind GeoLite2) would cover every IP.
+- **Lookups run one at a time** (~0.45 s each). A batch of 100 takes ~45 s; running a few in parallel would cut that.
 
 ## Reproduce it
 
