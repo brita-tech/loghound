@@ -1,0 +1,112 @@
+# Design decisions (and how to explain them in an interview)
+
+Read this alongside the code. Each section covers what was built, why, what the alternative was, and the question an interviewer is likely to ask about it.
+
+---
+
+## 1. Why detections live in the database, not in Python
+
+The rules are PL/pgSQL functions (`db/init/03_detections.sql`). The alternative was to load events into Python and loop over them.
+
+- **Data locality.** The events are already in Postgres. Shipping 2M rows to Python just to count failures per IP wastes I/O and memory.
+- **Set-based thinking.** "Group failures into bursts" is one window-function query, instead of a hand-written loop with state.
+- **Transactions.** The upload, the detections, and the risk refresh commit together or not at all.
+
+**Trade-off:** SQL rules are harder for non-engineers to write than something like Sigma/YAML rules, and they couple the rules to Postgres.
+
+> **Q: Why not do this in Python or pandas?**
+> The work is aggregations over large sets, which is exactly what the database is optimized for, and it avoids moving the data. I'd move to a stream processor (Kafka + Flink) if I needed real-time detection at millions of events per second.
+
+## 2. Brute force = the "gaps and islands" problem
+
+`detect_ssh_brute_force` has to group one IP's failed logins into bursts, where a burst ends after a gap of more than 60 seconds:
+
+1. `LAG(event_time) OVER (PARTITION BY src_ip ORDER BY event_time)` gives each row the previous failure's time.
+2. A `CASE` marks a row `1` if the gap is over 60s, meaning a new burst starts.
+3. A running `SUM()` of those flags gives every row a burst number.
+4. `GROUP BY src_ip, burst_id HAVING count(*) >= 10` keeps only real bursts.
+
+> **Q: Why not just count failures per hour?**
+> Fixed windows split an attack that crosses a boundary (10:55 to 11:05) into two halves, and each half can fall under the threshold. Sessionizing on gaps follows the attack's real shape. The password-spray rule *does* use fixed windows (`date_bin`), and you can see the downside: one 25-minute spray produced 3 alerts. That's Exercise 4.
+
+## 3. Idempotent, incremental detection
+
+- Every alert has a `dedupe_key` (rule + IP + burst start) with a `UNIQUE` constraint. Re-running a rule hits `ON CONFLICT` instead of creating a duplicate.
+- `DO UPDATE ... WHERE EXCLUDED.event_count > alerts.event_count` grows an alert when new log lines extend the same attack.
+- `RETURNING (xmax = 0)` tells inserted rows (xmax = 0) apart from updated ones, so the function can report how many alerts are *new*.
+- Rules take `p_since`, and an upload only rescans from one hour before its first event. Detection cost grows with the upload size, not with the total table size.
+
+> **Q: What happens if the same file is uploaded twice?**
+> The events are duplicated (there's no line-level dedupe; see the limitations below), but the alerts aren't, because the same attack produces the same dedupe key.
+
+## 4. Schema and constraints
+
+- **3NF.** Sources, batches, events, rules, alerts, notes and users are separate tables. Rule severity and name live once, in `detection_rules`; the `v_alerts` view joins them back for reading.
+- **The database enforces invariants itself:** `CHECK (http_status BETWEEN 100 AND 599)`, `CHECK (last_seen >= first_seen)`, and "web events must have an HTTP status, auth events must not". Bad data is rejected even if a bug gets past the API.
+- **Native types:** `INET` and `CIDR` for IPs give validation for free, `<<=` for "IP is in this subnet", and GiST indexing. `TIMESTAMPTZ` everywhere, never naive timestamps. `JSONB` for rule-specific alert details, since each rule records different facts.
+
+> **Q: Why JSONB for `details` instead of columns?**
+> Each rule records different evidence: travel speed, sample paths, usernames. I only display those fields; I never filter or join on them. Fields used in `WHERE` clauses (ip, user, time, status) are real columns with indexes.
+
+## 5. Indexes, each justified by a query
+
+| Index | Serves |
+|---|---|
+| `(event_time DESC, id DESC)` | Event explorer ordering + keyset pagination |
+| `(src_ip, event_time)` | IP profile, alert evidence, brute force partitions |
+| `(event_type, event_time)` | Rule scans filtered by type and time |
+| `(src_ip, event_time) WHERE http_status = 404` | **Partial index**: only 404 rows (~4% of the table), used by the web scanning rule |
+| GIN `gin_trgm_ops` on `http_path` | `ILIKE '%…%'` substring search (a B-tree can't help with a leading `%`) |
+| GiST on `ip_geo.network` | Longest-prefix GeoIP lookups |
+
+Indexes aren't free: each one slows down `COPY` and takes disk space. That's why there's no index on `user_agent` or `raw`, since nothing filters on them.
+
+> **Q: How do you know an index is used?**
+> `EXPLAIN (ANALYZE, BUFFERS)`. See `db/benchmarks.sql`, which drops an index *inside a transaction*, measures, and rolls back. The SQL-injection rule is an example where `EXPLAIN` shows the trigram index being chosen but doing nothing useful (Exercise 3).
+
+## 6. Keyset pagination
+
+`OFFSET 100000` makes Postgres read and discard 100,000 rows. Instead, the client sends the `(event_time, id)` of the last row it saw, and the API asks for `WHERE (event_time, id) < (…)`. That's a row-value comparison, and it maps directly onto the composite index. Measured: 8.7 ms with OFFSET vs 0.07 ms with keyset, at page 2001.
+
+**Trade-off:** you can't jump straight to page 500. That's fine for scrolling through logs. The alerts list *does* use OFFSET, because there are few alerts and page numbers are useful there.
+
+## 7. Materialized view for risk scores
+
+`mv_ip_risk` aggregates the entire events table per IP. Computing that on every dashboard load would be slow at scale, so it's precomputed and refreshed after each upload.
+
+- `REFRESH ... CONCURRENTLY` lets readers keep using the old version during a refresh. It requires a unique index on the view.
+- The app's DB role doesn't own the view, so refresh goes through a `SECURITY DEFINER` function with a pinned `search_path`. Without the pin, an attacker who could create objects could hijack what the function resolves to.
+
+**Trade-off:** risk scores are only as fresh as the last refresh (eventual consistency).
+
+## 8. Security choices
+
+| Threat | Defense |
+|---|---|
+| SQL injection | All values are bound parameters. Identifiers and sort orders come from server-side whitelists (`SORTS[sort]`). User IPs are validated with Python's `ipaddress` before reaching SQL. Tests send injection payloads and expect a 422 or an empty result. |
+| Stolen session via XSS | JWT lives in an `httpOnly` cookie, so JS can't read it. React escapes all output, and notes render as text, never HTML. A CSP header comes from nginx. |
+| CSRF | `SameSite=Strict` cookie plus JSON-only endpoints. |
+| Password cracking | bcrypt (cost 12), per-(IP, username) rate limiting, and failed logins written to the audit log. |
+| Username enumeration | Same error message for both cases, and a dummy bcrypt check when the user doesn't exist, so response times match. |
+| JWT "alg: none" / algorithm confusion | `jwt.decode(..., algorithms=["HS256"])` is pinned. |
+| Compromised app server | The DB role can't run DDL or delete events/audit rows, and a trigger makes `audit_log` append-only. The API container runs as a non-root user. |
+| Info leaks | A generic 500 handler (no stack traces), plus `nosniff`, `X-Frame-Options`, `Referrer-Policy` and `Cache-Control: no-store`. |
+| Secrets in git | Everything comes from `.env` (gitignored), and startup fails if `JWT_SECRET` is under 32 characters. |
+
+> **Q: Why is the rate limiter in memory? What breaks?**
+> With several API replicas, each one keeps its own counts, so an attacker gets N× the attempts. It also resets on restart. In production I'd move it to Redis or the database.
+
+## 9. Frontend choices
+
+- **No state library.** A small `useApi` hook and URL search params cover everything. Filters in the URL make views shareable and keep the back button working.
+- **`cancelled` flag in effects**, so a slow response for an old filter can't overwrite a newer one (a race condition).
+- **Accessible color.** Severity uses a reserved status palette, always paired with a shape icon and a text label. Chart series colors are never reused for status.
+
+## Known limitations (be honest about these in interviews)
+
+- **Fixed windows split attacks:** password spray and web scanning (Exercise 4).
+- **The SQLi regex is slow** (~2s on 140k rows), because the trigram index can't narrow the search (Exercise 3).
+- **No line-level dedupe:** uploading the same file twice duplicates events. A fix would hash each raw line into a unique column.
+- **Classic syslog timestamps have no year or timezone,** so the parser assumes the current year and UTC.
+- **The GeoIP table is a small sample,** not real data. Real deployments would load MaxMind GeoLite2.
+- **The events table will outgrow a single table.** The next step is declarative partitioning by month (`PARTITION BY RANGE (event_time)`), which makes dropping old data instant (retention).
