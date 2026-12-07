@@ -1,0 +1,292 @@
+-- =============================================================================
+-- Detection rules, one PL/pgSQL function per rule.
+--
+-- Every rule:
+--   * scans only events newer than p_since (incremental detection)
+--   * is idempotent: re-running it never duplicates alerts (dedupe_key + UPSERT)
+--   * returns how many NEW alerts it created
+-- =============================================================================
+
+-- ---------------------------------------------------------------------------
+-- T1110.001 SSH brute force: "gaps and islands" sessionization.
+-- A new burst starts whenever the gap since the IP's previous failure > 60s.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_ssh_brute_force(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'ssh_brute_force');
+    v_new  int;
+BEGIN
+    WITH failures AS (
+        SELECT src_ip, event_time, username,
+               CASE WHEN event_time - LAG(event_time) OVER w <= interval '60 seconds'
+                    THEN 0 ELSE 1 END AS starts_burst
+        FROM events
+        WHERE event_type IN ('auth_failure', 'invalid_user')
+          AND event_time >= p_since
+        WINDOW w AS (PARTITION BY src_ip ORDER BY event_time)
+    ), numbered AS (
+        SELECT *, SUM(starts_burst) OVER (PARTITION BY src_ip ORDER BY event_time
+                                          ROWS UNBOUNDED PRECEDING) AS burst_id
+        FROM failures
+    ), bursts AS (
+        SELECT src_ip,
+               min(event_time)          AS first_seen,
+               max(event_time)          AS last_seen,
+               count(*)                 AS attempts,
+               count(DISTINCT username) AS distinct_users,
+               (array_agg(DISTINCT username))[1:10] AS sample_users
+        FROM numbered
+        GROUP BY src_ip, burst_id
+        HAVING count(*) >= 10
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'ssh_brute_force:' || host(src_ip) || ':' || extract(epoch FROM first_seen)::bigint,
+               src_ip, first_seen, last_seen, attempts,
+               jsonb_build_object(
+                   'attempts', attempts,
+                   'distinct_users', distinct_users,
+                   'sample_users', to_jsonb(sample_users),
+                   'attempts_per_minute',
+                       round((attempts / GREATEST(extract(epoch FROM last_seen - first_seen) / 60, 1))::numeric, 1))
+        FROM bursts
+        ON CONFLICT (dedupe_key) DO UPDATE
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            WHERE EXCLUDED.event_count > alerts.event_count
+        RETURNING (xmax = 0) AS inserted          -- xmax = 0 => row was inserted, not updated
+    )
+    SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- T1110.003 Password spraying: many usernames, few attempts each.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_password_spray(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'password_spray');
+    v_new  int;
+BEGIN
+    WITH windows AS (
+        SELECT src_ip,
+               date_bin('10 minutes', event_time, TIMESTAMPTZ '2000-01-01') AS bucket,
+               min(event_time) AS first_seen,
+               max(event_time) AS last_seen,
+               count(*)        AS attempts,
+               count(DISTINCT username) AS distinct_users,
+               (array_agg(DISTINCT username))[1:15] AS usernames
+        FROM events
+        WHERE event_type IN ('auth_failure', 'invalid_user')
+          AND event_time >= p_since
+          AND username IS NOT NULL
+        GROUP BY src_ip, bucket
+        HAVING count(DISTINCT username) >= 5
+           AND count(*)::numeric / count(DISTINCT username) <= 3   -- few tries per user = spray, not brute force
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'password_spray:' || host(src_ip) || ':' || extract(epoch FROM bucket)::bigint,
+               src_ip, first_seen, last_seen, attempts,
+               jsonb_build_object('distinct_users', distinct_users, 'usernames', to_jsonb(usernames))
+        FROM windows
+        ON CONFLICT (dedupe_key) DO UPDATE
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            WHERE EXCLUDED.event_count > alerts.event_count
+        RETURNING (xmax = 0) AS inserted
+    )
+    SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- T1078 Successful login after brute force: joins events back to alerts.
+-- Must run after detect_ssh_brute_force (rules run in id order).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_compromise_after_brute_force(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule  int := (SELECT id FROM detection_rules WHERE slug = 'compromise_after_brute_force');
+    v_brute int := (SELECT id FROM detection_rules WHERE slug = 'ssh_brute_force');
+    v_new   int;
+BEGIN
+    WITH hits AS (
+        SELECT DISTINCT ON (a.id)                      -- first successful login per brute-force alert
+               a.id AS brute_alert_id, a.src_ip, a.first_seen AS attack_started,
+               a.event_count AS failed_attempts, e.username, e.event_time AS login_time, e.id AS event_id
+        FROM alerts a
+        JOIN events e
+          ON e.src_ip = a.src_ip
+         AND e.event_type = 'auth_success'
+         AND e.event_time BETWEEN a.first_seen AND a.last_seen + interval '30 minutes'
+        WHERE a.rule_id = v_brute
+          AND e.event_time >= p_since
+        ORDER BY a.id, e.event_time
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, username, first_seen, last_seen, event_count, details)
+        SELECT v_rule, 'compromise:' || brute_alert_id, src_ip, username,
+               attack_started, login_time, failed_attempts + 1,
+               jsonb_build_object('brute_force_alert_id', brute_alert_id,
+                                  'failed_attempts_before_success', failed_attempts,
+                                  'success_event_id', event_id,
+                                  'compromised_user', username)
+        FROM hits
+        ON CONFLICT (dedupe_key) DO NOTHING
+        RETURNING 1
+    )
+    SELECT count(*) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- T1078 Impossible travel: LAG() over each user's logins + haversine distance.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_impossible_travel(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'impossible_travel');
+    v_new  int;
+BEGIN
+    WITH logins AS (
+        SELECT e.username, e.src_ip, e.event_time, g.city, g.country_code, g.latitude, g.longitude
+        FROM events e
+        CROSS JOIN LATERAL geo_lookup(e.src_ip) g
+        WHERE e.event_type = 'auth_success'
+          AND e.username IS NOT NULL
+          AND e.event_time >= p_since - interval '1 day'   -- include the previous login for context
+    ), paired AS (
+        SELECT *,
+               LAG(src_ip)     OVER w AS prev_ip,
+               LAG(event_time) OVER w AS prev_time,
+               LAG(city)       OVER w AS prev_city,
+               LAG(latitude)   OVER w AS prev_lat,
+               LAG(longitude)  OVER w AS prev_lon
+        FROM logins
+        WINDOW w AS (PARTITION BY username ORDER BY event_time)
+    ), scored AS (
+        SELECT *,
+               haversine_km(prev_lat, prev_lon, latitude, longitude)             AS distance_km,
+               GREATEST(extract(epoch FROM event_time - prev_time) / 3600.0, 1 / 60.0) AS hours
+        FROM paired
+        WHERE prev_ip IS NOT NULL AND city <> prev_city AND event_time >= p_since
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, username, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'impossible_travel:' || username || ':' || extract(epoch FROM event_time)::bigint,
+               src_ip, username, prev_time, event_time, 2,
+               jsonb_build_object('from_city', prev_city, 'from_ip', host(prev_ip),
+                                  'to_city', city, 'to_ip', host(src_ip),
+                                  'distance_km', round(distance_km::numeric),
+                                  'minutes_between', round((hours * 60)::numeric),
+                                  'implied_speed_kmh', round((distance_km / hours)::numeric))
+        FROM scored
+        WHERE distance_km > 500 AND distance_km / hours > 900
+        ON CONFLICT (dedupe_key) DO NOTHING
+        RETURNING 1
+    )
+    SELECT count(*) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- T1595.003 Web directory scanning: bursts of 404s (uses the partial index).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_web_scanning(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'web_scanning');
+    v_new  int;
+BEGIN
+    WITH windows AS (
+        SELECT src_ip,
+               date_bin('5 minutes', event_time, TIMESTAMPTZ '2000-01-01') AS bucket,
+               min(event_time) AS first_seen, max(event_time) AS last_seen,
+               count(*) AS not_found,
+               (array_agg(http_path ORDER BY event_time))[1:10] AS sample_paths,
+               mode() WITHIN GROUP (ORDER BY user_agent) AS user_agent
+        FROM events
+        WHERE http_status = 404 AND event_time >= p_since
+        GROUP BY src_ip, bucket
+        HAVING count(*) >= 30
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'web_scanning:' || host(src_ip) || ':' || extract(epoch FROM bucket)::bigint,
+               src_ip, first_seen, last_seen, not_found,
+               jsonb_build_object('not_found_count', not_found,
+                                  'sample_paths', to_jsonb(sample_paths),
+                                  'user_agent', user_agent)
+        FROM windows
+        ON CONFLICT (dedupe_key) DO UPDATE
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            WHERE EXCLUDED.event_count > alerts.event_count
+        RETURNING (xmax = 0) AS inserted
+    )
+    SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- T1190 SQL injection attempts: regex over (URL-decoded-ish) request paths.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION detect_sql_injection(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'sql_injection_attempt');
+    v_new  int;
+    -- space can arrive as ' ', '+', or '%20'; quote as ' or %27
+    v_pattern text := $re$(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|('|%27)(\s|\+|%20)*or(\s|\+|%20)+[^&]*=|sleep(\s|%20)*\(|information_schema|(;|%3b)(\s|\+|%20)*drop(\s|\+|%20)+table|benchmark\()$re$;
+BEGIN
+    WITH hits AS (
+        SELECT src_ip,
+               date_trunc('hour', event_time) AS bucket,
+               min(event_time) AS first_seen, max(event_time) AS last_seen,
+               count(*) AS attempts,
+               count(*) FILTER (WHERE http_status < 400) AS non_error_responses,
+               (array_agg(http_path ORDER BY event_time))[1:5] AS sample_payloads
+        FROM events
+        WHERE event_type = 'http_request'
+          AND event_time >= p_since
+          AND http_path ~* v_pattern
+        GROUP BY src_ip, bucket
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'sqli:' || host(src_ip) || ':' || extract(epoch FROM bucket)::bigint,
+               src_ip, first_seen, last_seen, attempts,
+               jsonb_build_object('attempts', attempts,
+                                  'non_error_responses', non_error_responses,
+                                  'sample_payloads', to_jsonb(sample_payloads))
+        FROM hits
+        ON CONFLICT (dedupe_key) DO UPDATE
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            WHERE EXCLUDED.event_count > alerts.event_count
+        RETURNING (xmax = 0) AS inserted
+    )
+    SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Run every enabled rule in id order and record timing.
+-- function_name comes from a trusted table and is quoted with %I.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION run_detections(p_since timestamptz DEFAULT '-infinity')
+RETURNS TABLE (rule_slug text, new_alerts int, duration_ms int)
+LANGUAGE plpgsql AS $$
+DECLARE
+    r       record;
+    v_start timestamptz;
+    v_new   int;
+BEGIN
+    FOR r IN SELECT id, slug, function_name FROM detection_rules WHERE enabled ORDER BY id LOOP
+        v_start := clock_timestamp();
+        EXECUTE format('SELECT %I($1)', r.function_name) INTO v_new USING p_since;
+        rule_slug   := r.slug;
+        new_alerts  := v_new;
+        duration_ms := (extract(epoch FROM clock_timestamp() - v_start) * 1000)::int;
+        UPDATE detection_rules SET last_run_at = now(), last_run_ms = duration_ms WHERE id = r.id;
+        RETURN NEXT;
+    END LOOP;
+END $$;
