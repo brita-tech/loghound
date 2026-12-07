@@ -27,7 +27,7 @@ The rules are PL/pgSQL functions (`db/init/03_detections.sql`). The alternative 
 4. `GROUP BY src_ip, burst_id HAVING count(*) >= 10` keeps only real bursts.
 
 > **Q: Why not just count failures per hour?**
-> Fixed windows split an attack that crosses a boundary (10:55 to 11:05) into two halves, and each half can fall under the threshold. Sessionizing on gaps follows the attack's real shape. The password-spray rule *does* use fixed windows (`date_bin`), and you can see the downside: one 25-minute spray produced 3 alerts. That's Exercise 4.
+> Fixed windows split an attack that crosses a boundary (10:55 to 11:05) into two halves, and each half can fall under the threshold. Sessionizing on gaps follows the attack's real shape. The password-spray and web-scanning rules originally used fixed windows (`date_bin`), and you could see the downside: one 25-minute spray produced 3 alerts, and at 2.1M events one 29-minute scan produced 6. Both were rewritten with gaps-and-islands, with regression tests for long attacks.
 
 ## 3. Idempotent, incremental detection
 
@@ -62,7 +62,7 @@ The rules are PL/pgSQL functions (`db/init/03_detections.sql`). The alternative 
 Indexes aren't free: each one slows down `COPY` and takes disk space. That's why there's no index on `user_agent` or `raw`, since nothing filters on them.
 
 > **Q: How do you know an index is used?**
-> `EXPLAIN (ANALYZE, BUFFERS)`. See `db/benchmarks.sql`, which drops an index *inside a transaction*, measures, and rolls back. The SQL-injection rule is an example where `EXPLAIN` shows the trigram index being chosen but doing nothing useful (Exercise 3).
+> `EXPLAIN (ANALYZE, BUFFERS)`. See `db/benchmarks.sql`, which drops an index *inside a transaction*, measures, and rolls back. The SQL-injection rule is an example where `EXPLAIN` shows the trigram index being chosen but doing nothing useful: it matched every row. See the case study in `PERFORMANCE.md`.
 
 ## 6. Keyset pagination
 
@@ -104,8 +104,9 @@ Indexes aren't free: each one slows down `COPY` and takes disk space. That's why
 
 ## Known limitations (be honest about these in interviews)
 
-- **Fixed windows split attacks:** password spray and web scanning (Exercise 4).
-- **The SQLi regex is slow** (~2s on 140k rows), because the trigram index can't narrow the search (Exercise 3).
+- **SQL injection detection still reads every row.** The keyword prefilter made it 10.6x faster (30 s to 2.8 s at 2.1M events), but it still scans the table on "Run all rules". Uploads only scan their own time window, so normal use is fine. The next step would be flagging suspicious paths at ingest time with a partial index on the flag.
+- **The new-country rule reads each user's full login history** (it needs the baseline). That's fine because successful logins are a tiny share of events, but it would need a per-user summary table at very large scale.
+- **The login rate limiter is in memory,** so it doesn't work across multiple API replicas (see section 8).
 - **No line-level dedupe:** uploading the same file twice duplicates events. A fix would hash each raw line into a unique column.
 - **Classic syslog timestamps have no year or timezone,** so the parser assumes the current year and UTC.
 - **The GeoIP table is a small sample,** not real data. Real deployments would load MaxMind GeoLite2.
