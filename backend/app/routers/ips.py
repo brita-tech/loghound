@@ -91,6 +91,20 @@ def ip_profile(ip: str):
             (ip,),
         ).fetchall()
 
+        # honeypot only: what the bot typed in the fake shell, and the passwords it tried
+        commands = conn.execute(
+            """SELECT command, count(*) AS times, min(event_time) AS first_seen
+               FROM events WHERE src_ip = %s::inet AND event_type = 'shell_command'
+               GROUP BY command ORDER BY min(event_time) LIMIT 50""",
+            (ip,),
+        ).fetchall()
+        passwords = conn.execute(
+            """SELECT password, count(*) AS attempts
+               FROM events WHERE src_ip = %s::inet AND password IS NOT NULL
+               GROUP BY password ORDER BY attempts DESC LIMIT 15""",
+            (ip,),
+        ).fetchall()
+
     return {"profile": profile, "geo": geo, "intel": intel, "private": not threat_intel.is_public(ip),
-            "alerts": alerts, "heatmap": heatmap,
+            "alerts": alerts, "commands": commands, "passwords": passwords, "heatmap": heatmap,
             "breakdown": breakdown, "usernames": usernames, "paths": paths}

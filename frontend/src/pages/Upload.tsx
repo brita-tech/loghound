@@ -17,7 +17,7 @@ interface Batch {
 
 export default function Upload() {
   const [file, setFile] = useState<File | null>(null)
-  const [sourceType, setSourceType] = useState<'ssh' | 'web'>('ssh')
+  const [sourceType, setSourceType] = useState<'ssh' | 'web' | 'honeypot'>('ssh')
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -30,7 +30,8 @@ export default function Upload() {
     setFile(f)
     setResult(null)
     // guess the log type from the file name
-    if (/access|nginx|apache|http/i.test(f.name)) setSourceType('web')
+    if (/cowrie|honeypot/i.test(f.name)) setSourceType('honeypot')
+    else if (/access|nginx|apache|http/i.test(f.name)) setSourceType('web')
     else if (/auth|ssh|secure/i.test(f.name)) setSourceType('ssh')
   }
 
@@ -90,6 +91,8 @@ export default function Upload() {
                 SSH auth log <span className="muted small">(/var/log/auth.log)</span></label>
               <label><input type="radio" checked={sourceType === 'web'} onChange={() => setSourceType('web')} />
                 Web access log <span className="muted small">(nginx / Apache combined)</span></label>
+              <label><input type="radio" checked={sourceType === 'honeypot'} onChange={() => setSourceType('honeypot')} />
+                Honeypot log <span className="muted small">(Cowrie JSON: cowrie.json)</span></label>
             </fieldset>
             <button className="btn btn-primary" disabled={!file || busy}>{busy ? 'Processing…' : 'Upload and analyze'}</button>
             {error && <ErrorBox error={error} />}

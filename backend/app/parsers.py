@@ -11,6 +11,7 @@ Parsers are pure functions (no DB access) so they are easy to unit test.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -31,6 +32,8 @@ class ParsedEvent:
     bytes_sent: int | None = None
     user_agent: str | None = None
     repeat: int = 1  # >1 when rsyslog collapsed identical lines ("message repeated N times")
+    command: str | None = None   # honeypot: command typed, or URL fetched
+    password: str | None = None  # honeypot: password a bot tried (attacker input)
 
 
 # ---------------------------------------------------------------------------
@@ -133,11 +136,69 @@ def parse_web_line(line: str) -> ParsedEvent | None:
 
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Honeypot (Cowrie JSON lines)
+# ---------------------------------------------------------------------------
+# Cowrie is a fake SSH server: it records every login attempt and, for bots it
+# lets "in", every command they type in its fake shell. One JSON object per line.
+_COWRIE_TYPES = {
+    "cowrie.login.failed": "auth_failure",
+    "cowrie.login.success": "honeypot_login",     # into the FAKE shell - not a real compromise
+    "cowrie.command.input": "shell_command",
+    "cowrie.command.failed": "shell_command",     # unknown command: still what the bot typed
+    "cowrie.session.file_download": "file_download",
+    "cowrie.session.file_download.failed": "file_download",
+}
+
+
+def parse_cowrie_line(line: str) -> ParsedEvent | None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(rec, dict):
+        return None
+    event_type = _COWRIE_TYPES.get(rec.get("eventid"))
+    ip = _clean_ip(str(rec.get("src_ip", "")))
+    ts = rec.get("timestamp")
+    if event_type is None or ip is None or not isinstance(ts, str):
+        return None
+    try:
+        when = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+
+    if event_type == "shell_command":
+        command = rec.get("input")
+    elif event_type == "file_download":
+        command = rec.get("url")
+    else:
+        command = None
+    username = rec.get("username") if event_type in ("auth_failure", "honeypot_login") else None
+    password = rec.get("password") if event_type in ("auth_failure", "honeypot_login") else None
+    return ParsedEvent(
+        event_time=when,
+        event_type=event_type,
+        src_ip=ip,
+        username=_clip(str(username)) if username is not None else None,
+        password=_clip(str(password)) if password is not None else None,
+        command=_clip(str(command)) if command is not None else None,
+        raw=_clip(line),
+    )
+
+
 def parse_line(source_type: str, line: str, default_year: int | None = None) -> ParsedEvent | None:
     if source_type == "ssh":
         return parse_ssh_line(line, default_year)
     if source_type == "web":
         return parse_web_line(line)
+    if source_type == "honeypot":
+        return parse_cowrie_line(line)
     raise ValueError(f"unknown source_type: {source_type!r}")
 
 
@@ -155,7 +216,7 @@ class LineParser:
     """
 
     def __init__(self, source_type: str, start_year: int | None = None):
-        if source_type not in ("ssh", "web"):
+        if source_type not in ("ssh", "web", "honeypot"):
             raise ValueError(f"unknown source_type: {source_type!r}")
         self.source_type = source_type
         self.year = start_year or datetime.now(timezone.utc).year
@@ -164,6 +225,8 @@ class LineParser:
     def __call__(self, line: str) -> ParsedEvent | None:
         if self.source_type == "web":
             return parse_web_line(line)   # web timestamps include the year
+        if self.source_type == "honeypot":
+            return parse_cowrie_line(line)  # ISO timestamps
         month = _MONTHS.get(line[:3])
         if month is not None:             # classic syslog line
             if self._last_month is not None and month < self._last_month - 6:

@@ -85,6 +85,8 @@ export interface EventRow {
   http_path: string | null
   http_status: number | null
   raw: string
+  command?: string | null
+  password?: string | null
 }
 
 export interface Intel {

@@ -520,6 +520,53 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- T1105 Ingress Tool Transfer: a bot in the honeypot's FAKE shell tried to
+-- download a file - almost always malware (a miner, a DDoS bot) to install.
+-- Two signals: Cowrie actually fetched a file (file_download), or the bot typed
+-- a download command (wget/curl/tftp/ftpget, often piped straight into sh).
+-- One alert per IP per day; the URLs and commands are kept as evidence.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION detect_malware_download(p_since timestamptz DEFAULT '-infinity')
+RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    v_rule int := (SELECT id FROM detection_rules WHERE slug = 'malware_download');
+    v_new  int;
+BEGIN
+    WITH hits AS (
+        SELECT src_ip, event_time, event_type, command
+        FROM events
+        WHERE event_time >= p_since
+          AND (event_type = 'file_download'
+               OR (event_type = 'shell_command'
+                   AND command ~* $re$(^|[;&|`(\s])(wget|curl|tftp|ftpget|busybox\s+(wget|tftp))\s$re$))
+    ), daily AS (
+        SELECT src_ip, date_trunc('day', event_time) AS day,
+               min(event_time) AS first_seen, max(event_time) AS last_seen,
+               count(*) AS attempts,
+               count(*) FILTER (WHERE event_type = 'file_download') AS files_fetched,
+               (array_agg(DISTINCT command) FILTER (WHERE event_type = 'file_download'))[1:10] AS urls,
+               (array_agg(DISTINCT left(command, 300)) FILTER (WHERE event_type = 'shell_command'))[1:10] AS commands
+        FROM hits
+        GROUP BY src_ip, day
+    ), upserted AS (
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        SELECT v_rule,
+               'malware_download:' || host(src_ip) || ':' || extract(epoch FROM day)::bigint,
+               src_ip, first_seen, last_seen, attempts,
+               jsonb_build_object('files_fetched', files_fetched,
+                                  'urls', to_jsonb(COALESCE(urls, '{}')),
+                                  'commands', to_jsonb(COALESCE(commands, '{}')))
+        FROM daily
+        ON CONFLICT (dedupe_key) DO UPDATE
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            WHERE EXCLUDED.event_count > alerts.event_count
+        RETURNING (xmax = 0) AS inserted
+    )
+    SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;
+    RETURN v_new;
+END $$;
+
+-- ---------------------------------------------------------------------------
 -- Run every enabled rule in id order and record timing.
 -- function_name comes from a trusted table and is quoted with %I.
 -- ---------------------------------------------------------------------------

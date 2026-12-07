@@ -19,6 +19,8 @@ interface Profile {
   breakdown: { event_type: string; count: number; pct: number }[]
   usernames: { username: string; attempts: number; successes: number }[]
   paths: { path: string; hits: number; last_status: number }[]
+  commands: { command: string; times: number; first_seen: string }[]
+  passwords: { password: string; attempts: number }[]
 }
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -109,6 +111,29 @@ export default function IpProfile() {
               )}
             </Card>
           </div>
+
+          {data.commands.length > 0 && (
+            <Card title="What it typed in the honeypot (in order)">
+              <ol className="commands">
+                {data.commands.map((c) => (
+                  <li key={c.command}>
+                    {/* attacker-controlled text: rendered as text, never as HTML */}
+                    <code>{c.command}</code>
+                    {c.times > 1 && <span className="muted small"> ×{c.times}</span>}
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          )}
+          {data.passwords.length > 0 && (
+            <Card title="Passwords it tried">
+              <div className="pw-list">
+                {data.passwords.map((p) => (
+                  <span key={p.password} className="badge mono">{p.password || '(empty)'} · {p.attempts}</span>
+                ))}
+              </div>
+            </Card>
+          )}
         </div>
 
         <div className="stack">

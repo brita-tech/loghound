@@ -259,3 +259,8 @@ input[type='radio'], input[type='checkbox'] { accent-color: var(--accent); box-s
 .intel-score { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .intel-details { margin-top: 4px; }
 .source-net { display: inline-flex; flex-direction: column; gap: 2px; }
+
+/* ---- honeypot ---- */
+.commands { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.commands code { white-space: pre-wrap; word-break: break-all; background: var(--sidebar); padding: 3px 7px; }
+.pw-list { display: flex; flex-wrap: wrap; gap: 4px; }

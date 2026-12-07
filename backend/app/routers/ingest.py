@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 @router.post("")
 def upload(
     file: UploadFile = File(...),
-    source_type: Literal["ssh", "web"] = Form(...),
+    source_type: Literal["ssh", "web", "honeypot"] = Form(...),
     # classic syslog timestamps have no year; this is the year of the FIRST line
     start_year: int | None = Form(None, ge=1990, le=2100),
     user: dict = Depends(get_current_user),

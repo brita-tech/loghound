@@ -23,7 +23,8 @@ from ..security import get_current_user
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
-EventType = Literal["auth_success", "auth_failure", "invalid_user", "http_request"]
+EventType = Literal["auth_success", "auth_failure", "invalid_user", "http_request",
+                    "honeypot_login", "shell_command", "file_download"]
 EXPORT_MAX_ROWS = 500_000
 EXPORT_COLUMNS = ["id", "event_time", "event_type", "src_ip", "username",
                   "http_method", "http_path", "http_status", "bytes_sent", "user_agent"]
@@ -92,7 +93,7 @@ def list_events(
 
     query = sql.SQL("""
         SELECT id, event_time, event_type, host(src_ip) AS src_ip, username,
-               http_method, http_path, http_status, bytes_sent, user_agent, raw
+               http_method, http_path, http_status, bytes_sent, user_agent, raw, command, password
         FROM events
         {where}
         ORDER BY event_time DESC, id DESC

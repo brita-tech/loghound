@@ -47,6 +47,7 @@ export const STATUS_LABEL: Record<string, string> = {
 export const EVENT_LABEL: Record<string, string> = {
   auth_success: 'Login success', auth_failure: 'Login failure',
   invalid_user: 'Invalid user', http_request: 'HTTP request',
+  honeypot_login: 'Honeypot login', shell_command: 'Command typed', file_download: 'File download',
 }
 
 /** MITRE ATT&CK technique id -> URL, e.g. T1110.001 -> .../T1110/001/ */

@@ -123,7 +123,8 @@ REVOKE ALL ON FUNCTION refresh_ip_risk() FROM PUBLIC;
 -- ---------------------------------------------------------------------------
 INSERT INTO log_sources (name, source_type) VALUES
     ('auth-server-01',  'ssh'),
-    ('web-frontend-01', 'web');
+    ('web-frontend-01', 'web'),
+    ('honeypot-01',     'honeypot');
 
 -- Sample GeoIP table. These ranges are illustrative for the demo dataset, not
 -- an authoritative mapping. Swap in MaxMind GeoLite2 for real use.
@@ -162,4 +163,7 @@ INSERT INTO detection_rules (slug, name, description, severity, mitre_technique,
      'high', 'T1190', 'detect_sql_injection'),
     ('new_country_login', 'First login from a new country',
      'A user with 5+ previous logins signed in successfully from a country they have never logged in from before.',
-     'medium', 'T1078', 'detect_new_country_login');
+     'medium', 'T1078', 'detect_new_country_login'),
+    ('malware_download', 'Malware download attempt',
+     'A bot that got into the honeypot''s fake shell tried to download a file (wget, curl, tftp...) - usually malware to install.',
+     'high', 'T1105', 'detect_malware_download');

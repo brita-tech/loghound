@@ -22,7 +22,7 @@ CREATE TABLE app_users (
 CREATE TABLE log_sources (
     id          SERIAL PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
-    source_type TEXT NOT NULL CHECK (source_type IN ('ssh', 'web')),
+    source_type TEXT NOT NULL CHECK (source_type IN ('ssh', 'web', 'honeypot')),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -47,7 +47,9 @@ CREATE TABLE events (
     source_id   INT         NOT NULL REFERENCES log_sources(id),
     event_time  TIMESTAMPTZ NOT NULL,
     event_type  TEXT        NOT NULL CHECK (event_type IN
-                    ('auth_success', 'auth_failure', 'invalid_user', 'http_request')),
+                    ('auth_success', 'auth_failure', 'invalid_user', 'http_request',
+                     -- honeypot only: a bot 'got in' to the FAKE shell, what it typed, what it fetched
+                     'honeypot_login', 'shell_command', 'file_download')),
     src_ip      INET        NOT NULL,
     username    TEXT,
     http_method TEXT,
@@ -55,6 +57,8 @@ CREATE TABLE events (
     http_status SMALLINT    CHECK (http_status BETWEEN 100 AND 599),
     bytes_sent  INT         CHECK (bytes_sent >= 0),
     user_agent  TEXT,
+    command     TEXT,                    -- honeypot: command typed, or URL downloaded
+    password    TEXT,                    -- honeypot: password the bot tried (attacker input, never real)
     raw         TEXT        NOT NULL,
     -- web events must carry HTTP fields; auth events must not
     CHECK ((event_type = 'http_request') = (http_status IS NOT NULL))
