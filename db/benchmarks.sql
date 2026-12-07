@@ -57,8 +57,16 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT count(*) FROM events WHERE http_path ILIKE '%wp-login%';
 ROLLBACK;
 
-\echo '=== Q5: the slow one - SQL injection rule (see Exercise 3) ==='
+\echo '=== Q5a: SQL injection regex, ORIGINAL version (regex on every row) ==='
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT count(*) FROM events
 WHERE event_type = 'http_request'
   AND http_path ~* $re$(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|('|%27)(\s|\+|%20)*or(\s|\+|%20)+[^&]*=|sleep(\s|%20)*\(|information_schema|(;|%3b)(\s|\+|%20)*drop(\s|\+|%20)+table|benchmark\()$re$;
+
+\echo '=== Q5b: SQL injection regex, FIXED version (cheap strpos prefilter forced first with CASE) ==='
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT count(*) FROM events
+WHERE event_type = 'http_request'
+  AND CASE WHEN strpos(http_path, '?') > 0 OR strpos(http_path, '''') > 0 OR strpos(http_path, ';') > 0
+           THEN http_path ~* $re$(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|('|%27)(\s|\+|%20)*or(\s|\+|%20)+[^&]*=|sleep(\s|%20)*\(|information_schema|(;|%3b)(\s|\+|%20)*drop(\s|\+|%20)+table|benchmark\()$re$
+           ELSE false END;
