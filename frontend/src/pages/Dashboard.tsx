@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { AbuseBadge } from '../components/Intel'
-import { Card, ErrorBox, IpLink, Kpi, Loading, RiskBar, SeverityBadge, StatusBadge } from '../components/ui'
+import { Card, Empty, ErrorBox, IpLink, Kpi, Loading, RiskBar, SeverityBadge, StatusBadge } from '../components/ui'
 import type { AlertStatus, Severity } from '../lib/api'
 import { fmtCompact, fmtDay, fmtLocation, fmtNum, fmtTime, humanize, mitreUrl, timeAgo } from '../lib/format'
 import { useApi } from '../lib/hooks'
@@ -25,13 +25,14 @@ interface Overview {
 // Chart tokens (dark surface). Series colors are categorical slots 1 & 2;
 // severity uses the reserved status palette - never reused for series.
 const C = {
-  grid: '#2a2e35', axis: '#9c9c9c', surface: '#191b1f',
-  series1: '#338ced', series2: '#e76624',
+  grid: '#1e1e24', axis: '#8d8d98', surface: '#131316',
+  // validated pair (dataviz validator, dark mode): violet + magenta, CVD-safe
+  series1: '#8b5cf6', series2: '#e24d8b',
   sev: { critical: '#dc3c3d', high: '#f18a59', medium: '#fbb315', low: '#6b7280' } as Record<Severity, string>,
 }
 const axisProps = { stroke: C.axis, fontSize: 12, tickLine: false, axisLine: false }
 const tooltipStyle = {
-  contentStyle: { background: '#22252b', border: '1px solid #3a3f47', borderRadius: 8, fontSize: 13 },
+  contentStyle: { background: '#24242b', border: 'none', borderRadius: 0, fontSize: 13, fontFamily: 'IBM Plex Sans, sans-serif' },
   labelStyle: { color: '#efefef' }, itemStyle: { color: '#efefef' },
 }
 
@@ -76,6 +77,9 @@ export default function Dashboard() {
         </Card>
 
         <Card title="Web requests per hour">
+          {data.timeline.every((h) => h.http_requests === 0) ? (
+            <Empty>No web server logs in this period. Upload an nginx or Apache access log to see traffic here.</Empty>
+          ) : (
           <ResponsiveContainer width="100%" height={240}>
             <AreaChart data={data.timeline} margin={{ top: 8, right: 12, left: -6, bottom: 0 }}>
               <CartesianGrid stroke={C.grid} vertical={false} />
@@ -86,6 +90,7 @@ export default function Dashboard() {
                     strokeWidth={2} fill={C.series1} fillOpacity={0.15} />
             </AreaChart>
           </ResponsiveContainer>
+          )}
         </Card>
       </div>
 
@@ -95,9 +100,9 @@ export default function Dashboard() {
             <BarChart data={data.by_severity} layout="vertical" margin={{ top: 4, right: 40, left: 8, bottom: 0 }}>
               <XAxis type="number" hide allowDecimals={false} />
               <YAxis type="category" dataKey="severity" tickFormatter={humanize} width={70} {...axisProps} />
-              <Tooltip {...tooltipStyle} cursor={{ fill: '#ffffff08' }} formatter={(v) => [v, 'Open alerts']}
+              <Tooltip {...tooltipStyle} cursor={{ fill: '#ffffff06' }} formatter={(v) => [v, 'Open alerts']}
                        labelFormatter={(v) => humanize(String(v))} />
-              <Bar dataKey="count" radius={[0, 4, 4, 0]} barSize={18} isAnimationActive={false}>
+              <Bar dataKey="count" barSize={16} isAnimationActive={false}>
                 <LabelList dataKey="count" position="right" fill="#efefef" fontSize={12} />
                 {data.by_severity.map((s) => <Cell key={s.severity} fill={C.sev[s.severity]} />)}
               </Bar>
@@ -137,7 +142,7 @@ export default function Dashboard() {
       <div className="grid-2">
         <Card title="Highest-risk IPs" actions={<Link className="link small" to="/ips">All IPs</Link>}>
           <table className="table">
-            <thead><tr><th>IP</th><th>Location</th><th>Risk</th><th>Reputation</th><th className="num">Alerts</th><th className="num">Events</th></tr></thead>
+            <thead><tr><th>IP</th><th>Location</th><th>Risk</th><th>Reputation</th><th className="num">Alerts</th></tr></thead>
             <tbody>
               {data.top_ips.map((ip) => (
                 <tr key={ip.ip}>
@@ -146,7 +151,6 @@ export default function Dashboard() {
                   <td><RiskBar score={ip.risk_score} /></td>
                   <td><AbuseBadge score={ip.abuse_confidence} /></td>
                   <td className="num">{ip.alert_count}</td>
-                  <td className="num">{fmtNum(ip.total_events)}</td>
                 </tr>
               ))}
             </tbody>

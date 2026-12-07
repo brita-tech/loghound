@@ -6,7 +6,9 @@
 
 PostgreSQL · FastAPI (Python) · React + TypeScript · Docker · GitHub Actions
 
-![LogHound dashboard showing 2.1M analyzed events, hourly SSH and web activity, open alerts by severity, and the highest-risk IPs](docs/screenshots/dashboard.png)
+![LogHound dashboard on a real attacked SSH server: 345k login events, the New Year attack wave, alerts by rule, attacker countries from threat intel, and the highest-risk IPs](docs/screenshots/dashboard.png)
+
+*Screenshots show LogHound running on [real attack data](docs/REAL_DATA.md) from an internet-facing SSH server.*
 
 ## What it does
 

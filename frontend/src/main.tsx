@@ -13,6 +13,10 @@ import Ips from './pages/Ips'
 import Login from './pages/Login'
 import Rules from './pages/Rules'
 import Upload from './pages/Upload'
+import '@fontsource/ibm-plex-sans/400.css'
+import '@fontsource/ibm-plex-sans/500.css'
+import '@fontsource/ibm-plex-sans/600.css'
+import '@fontsource/ibm-plex-mono/400.css'
 import './styles.css'
 
 function RequireAuth({ children }: { children: ReactNode }) {

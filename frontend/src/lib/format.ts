@@ -6,8 +6,11 @@ export const fmtCompact = (n: number | null | undefined) => (n == null ? '-' : c
 
 export function fmtTime(iso: string | null | undefined): string {
   if (!iso) return '-'
-  return new Date(iso).toLocaleString('en-US', {
+  const d = new Date(iso)
+  return d.toLocaleString('en-US', {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    // show the year only when it isn't this year (real logs can be years old)
+    ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
   })
 }
 
@@ -32,7 +35,9 @@ export function timeAgo(iso: string, now: Date = new Date()): string {
   if (s < 60) return 'just now'
   if (s < 3600) return `${Math.floor(s / 60)}m ago`
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`
-  return `${Math.floor(s / 86400)}d ago`
+  if (s < 30 * 86400) return `${Math.floor(s / 86400)}d ago`
+  // "3256d ago" is unreadable; past a month, show the date instead
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 export const STATUS_LABEL: Record<string, string> = {

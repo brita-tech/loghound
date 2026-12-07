@@ -18,6 +18,7 @@ describe('format helpers', () => {
     const now = new Date('2026-01-01T12:00:00Z')
     expect(timeAgo('2026-01-01T11:58:00Z', now)).toBe('2m ago')
     expect(timeAgo('2025-12-30T12:00:00Z', now)).toBe('2d ago')
+    expect(timeAgo('2018-01-07T12:00:00Z', now)).toBe('Jan 7, 2018')   // old data: a date, not "2915d ago"
   })
 
   it('humanizes keys', () => {

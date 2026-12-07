@@ -14,9 +14,9 @@ export function Logo() {
   return (
     <span className="logo">
       <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden>
-        <rect width="32" height="32" rx="7" fill="#1757ac" />
+        <rect width="32" height="32" fill="#6d28d9" />
         <path d="M7 21l5-10 4 7 3-4 6 7" fill="none" stroke="#fff" strokeWidth="2.5"
-              strokeLinecap="round" strokeLinejoin="round" />
+              strokeLinecap="square" strokeLinejoin="miter" />
       </svg>
       LogHound
     </span>

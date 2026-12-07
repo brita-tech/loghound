@@ -22,9 +22,9 @@ interface Profile {
 }
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-// Sequential single-hue ramp. On a dark surface, low values sit near the surface
-// (dark blue) and high values get brighter.
-const RAMP = ['#0e3d7e', '#1757ac', '#2370cd', '#338ced', '#6aabf1', '#9dc8f7']
+// Sequential single-hue (violet) ramp. On a dark surface, low values sit near the surface
+// (deep violet) and high values get brighter.
+const RAMP = ['#2e1065', '#4c1d95', '#6d28d9', '#8b5cf6', '#a78bfa', '#c4b5fd']
 
 export default function IpProfile() {
   const { ip } = useParams()
