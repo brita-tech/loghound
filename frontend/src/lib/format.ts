@@ -1,0 +1,54 @@
+const numberFmt = new Intl.NumberFormat('en-US')
+const compactFmt = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
+export const fmtNum = (n: number | null | undefined) => (n == null ? '-' : numberFmt.format(n))
+export const fmtCompact = (n: number | null | undefined) => (n == null ? '-' : compactFmt.format(n))
+
+export function fmtTime(iso: string | null | undefined): string {
+  if (!iso) return '-'
+  return new Date(iso).toLocaleString('en-US', {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  })
+}
+
+// axis ticks: "Dec 3"
+export function fmtDay(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+/** "3m", "2h 5m", "4d" - human duration between two timestamps. */
+export function fmtDuration(fromIso: string, toIso: string): string {
+  const s = Math.max(0, Math.round((new Date(toIso).getTime() - new Date(fromIso).getTime()) / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${s % 60}s`
+  const h = Math.floor(m / 60)
+  if (h < 48) return `${h}h ${m % 60}m`
+  return `${Math.floor(h / 24)}d`
+}
+
+export function timeAgo(iso: string, now: Date = new Date()): string {
+  const s = Math.round((now.getTime() - new Date(iso).getTime()) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
+}
+
+export const STATUS_LABEL: Record<string, string> = {
+  open: 'Open', investigating: 'Investigating', resolved: 'Resolved', false_positive: 'False positive',
+}
+
+export const EVENT_LABEL: Record<string, string> = {
+  auth_success: 'Login success', auth_failure: 'Login failure',
+  invalid_user: 'Invalid user', http_request: 'HTTP request',
+}
+
+/** MITRE ATT&CK technique id -> URL, e.g. T1110.001 -> .../T1110/001/ */
+export function mitreUrl(technique: string): string {
+  return `https://attack.mitre.org/techniques/${technique.replace('.', '/')}/`
+}
+
+/** snake_case key -> "Sentence case" label */
+export const humanize = (key: string) =>
+  key.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
