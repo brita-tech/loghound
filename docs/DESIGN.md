@@ -29,6 +29,13 @@ The rules are PL/pgSQL functions (`db/init/03_detections.sql`). The alternative 
 > **Q: Why not just count failures per hour?**
 > Fixed windows split an attack that crosses a boundary (10:55 to 11:05) into two halves, and each half can fall under the threshold. Sessionizing on gaps follows the attack's real shape. The password-spray and web-scanning rules originally used fixed windows (`date_bin`), and you could see the downside: one 25-minute spray produced 3 alerts, and at 2.1M events one 29-minute scan produced 6. Both were rewritten with gaps-and-islands, with regression tests for long attacks.
 
+## 2b. Alert fatigue: grouping bursts into campaigns
+
+On real data, one alert per burst produced 571 alerts for 186 IPs (31 for one attacker), because attackers return session after session for days. I measured first: widening the burst gap to an hour still left 31 alerts for that IP. So the rule applies gaps-and-islands **twice**: failures → bursts (60 s gap), then bursts → campaigns (24 h gap), with one alert per campaign. Result: 306 alerts, at most 11 per IP.
+
+> **Q: Why not just raise the threshold?**
+> Thresholds change *what* counts as an attack. Grouping changes how many times you're told about the *same* attack. Raising the threshold would hide slow attackers; grouping keeps every attack visible but reports it once. That's why production SIEMs have alert grouping or suppression.
+
 ## 3. Idempotent, incremental detection
 
 - Every alert has a `dedupe_key` (rule + IP + burst start) with a `UNIQUE` constraint. Re-running a rule hits `ON CONFLICT` instead of creating a duplicate.
@@ -96,7 +103,19 @@ Indexes aren't free: each one slows down `COPY` and takes disk space. That's why
 > **Q: Why is the rate limiter in memory? What breaks?**
 > With several API replicas, each one keeps its own counts, so an attacker gets N× the attempts. It also resets on restart. In production I'd move it to Redis or the database.
 
-## 9. Frontend choices
+## 9. Threat intelligence (AbuseIPDB)
+
+- **Cache in Postgres, not memory.** `ip_reputation` stores each lookup for 24 h. Opening the same attacker's page 50 times costs one API call.
+- **The budget is counted from the cache table** (`checked_at >= today`), so the free tier's 1,000 lookups/day can't be exceeded by restarts or by running several API servers.
+- **Spend the budget where it matters:** the enrich job checks IPs ordered by alert severity, then volume.
+- **Safe outbound calls:** the URL is a constant, the IP is parsed by `ipaddress` first (no SSRF), private IPs are never sent, and the key never leaves the server.
+- **Graceful when off:** without a key, everything works and the UI explains how to enable it.
+- **Feeds back into SQL:** `abuse_confidence / 5` is part of the risk score, and `geo_lookup()` falls back to the intel country (country only, so distance-based rules don't pretend to know a city).
+
+> **Q: Why not look up every IP during upload?**
+> A real log has thousands of IPs; the free tier allows 1,000 lookups a day, and uploads would wait on a third-party API. Enrichment is a separate, prioritized step, and detection never depends on an outside service being up.
+
+## 10. Frontend choices
 
 - **No state library.** A small `useApi` hook and URL search params cover everything. Filters in the URL make views shareable and keep the back button working.
 - **`cancelled` flag in effects**, so a slow response for an old filter can't overwrite a newer one (a race condition).
@@ -108,6 +127,8 @@ Indexes aren't free: each one slows down `COPY` and takes disk space. That's why
 - **The new-country rule reads each user's full login history** (it needs the baseline). That's fine because successful logins are a tiny share of events, but it would need a per-user summary table at very large scale.
 - **The login rate limiter is in memory,** so it doesn't work across multiple API replicas (see section 8).
 - **No line-level dedupe:** uploading the same file twice duplicates events. A fix would hash each raw line into a unique column.
-- **Classic syslog timestamps have no year or timezone,** so the parser assumes the current year and UTC.
+- **Password sprays aren't grouped into campaigns yet** (195 alerts from 83 IPs on the real data). The brute-force approach would apply directly.
+- **Classic syslog timestamps have no year or timezone.** The parser handles the Dec → Jan rollover, but the first line's year must be given (`--year`), and times are assumed to be UTC.
+- **Brute-force campaigns longer than 7 days** can be split into two alerts on incremental runs, because uploads only look back 7 days to keep detection fast.
 - **The GeoIP table is a small sample,** not real data. Real deployments would load MaxMind GeoLite2.
 - **The events table will outgrow a single table.** The next step is declarative partitioning by month (`PARTITION BY RANGE (event_time)`), which makes dropping old data instant (retention).

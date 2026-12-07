@@ -15,7 +15,7 @@ PostgreSQL · FastAPI (Python) · React + TypeScript · Docker · GitHub Actions
 
    | Rule | MITRE | Key SQL technique |
    |---|---|---|
-   | SSH brute force | T1110.001 | Gaps-and-islands sessionization with `LAG()` + running `SUM()` |
+   | SSH brute force | T1110.001 | Gaps-and-islands **twice**: failures → bursts → campaigns, so a returning attacker is one alert |
    | Password spraying | T1110.003 | Gaps-and-islands bursts, `COUNT(DISTINCT)` + attempts-per-user ratio in `HAVING` |
    | Successful login after brute force | T1078 | Joining events back to earlier alerts, `DISTINCT ON` |
    | Impossible travel | T1078 | `LAG()` per user + haversine distance + `LATERAL` GeoIP lookup |
@@ -23,7 +23,16 @@ PostgreSQL · FastAPI (Python) · React + TypeScript · Docker · GitHub Actions
    | Web directory scanning | T1595.003 | Gaps-and-islands over a partial index on 404s, `mode() WITHIN GROUP` |
    | SQL injection attempts | T1190 | Regex behind a cheap keyword prefilter (10.6× faster, see [Performance](#performance)) |
 
-3. **Supports triage.** Analysts review alerts with their raw log evidence, change status (one at a time or in bulk), assign owners, add notes, and export filtered events to CSV. Every change lands in an append-only audit log.
+3. **Enriches with threat intel.** Alert IPs are checked against [AbuseIPDB](https://www.abuseipdb.com) (reports from thousands of organisations), cached in Postgres with a daily API budget, and folded into each IP's risk score.
+4. **Supports triage.** Analysts review alerts with their raw log evidence, change status (one at a time or in bulk), assign owners, add notes, and export filtered events to CSV. Every change lands in an append-only audit log.
+
+## Tested on real attacks
+
+LogHound was run on **655,146 lines from a real internet-facing SSH server** ([Loghub](https://github.com/logpai/loghub) dataset, CC BY 4.0): 345,056 login events from 1,010 attacking IPs over four weeks. Full write-up: [`docs/REAL_DATA.md`](docs/REAL_DATA.md).
+
+- **93.9% of attempts targeted `root`**; one IP tried it 86,294 times
+- **0 false positives** on the server's 9 real users, and **0 compromises**
+- The real data exposed **3 bugs the synthetic data never did**, all fixed: rsyslog's `message repeated N times` lines hid 184,011 attempts (53% of the total), January timestamps sorted before December's, and per-burst alerting buried analysts in 571 alerts. Grouping bursts into campaigns cut that to **306 (−46%)**
 
 | Alert detail with raw log evidence | IP profile with activity heatmap |
 |---|---|
@@ -86,13 +95,14 @@ docker compose exec api python -m scripts.seed   # ~140k events with 8 attack sc
 - Website: http://localhost:8080. Sign in as `admin` or `analyst`, using the passwords in your `.env`.
 - API docs: http://localhost:8000/api/docs
 - SQL shell: `docker compose exec db psql -U loghound_owner -d loghound`
+- Threat intel (optional): add a free [AbuseIPDB API key](https://www.abuseipdb.com/account/api) as `ABUSEIPDB_API_KEY` in `.env` and run `docker compose up -d`
 
 For the large dataset, run `python -m scripts.seed --scale 15` on an empty database (~2.1M events, ~2 minutes). Sample files to try on the Upload page are in [`frontend/public/samples/`](frontend/public/samples/).
 
 ## Tests
 
 ```bash
-docker compose exec api python -m pytest -v     # 51 tests: parsers, every detection rule, API security
+docker compose exec api python -m pytest -v     # 71 tests: parsers, every detection rule, threat intel, API security
 cd frontend && npm test                          # unit tests
 ```
 
@@ -128,5 +138,6 @@ docs/               design decisions, ER diagram, performance, study guide
 
 - [`docs/DESIGN.md`](docs/DESIGN.md): why things are built the way they are, the trade-offs, and known limitations
 - [`docs/ERD.md`](docs/ERD.md): database ER diagram
+- [`docs/REAL_DATA.md`](docs/REAL_DATA.md): what LogHound found in a real attacked server's logs, and what the real data broke
 - [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md): benchmarks and the SQL injection rule case study
 - [`docs/STUDY_GUIDE.md`](docs/STUDY_GUIDE.md): how to read the codebase, and experiments that show why each security control matters

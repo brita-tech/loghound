@@ -39,7 +39,13 @@ docker compose exec -T db psql -U loghound_owner -d loghound < db/benchmarks.sql
 ```
 Compare your numbers with [`PERFORMANCE.md`](PERFORMANCE.md). Absolute times depend on your machine; the ratios should be close.
 
-## 4. Ideas for extending it
+## 4. Run it on real attack data
+
+See [`REAL_DATA.md`](REAL_DATA.md#reproduce-it): load 655k lines from a real SSH server in about 15 seconds, then compare your alert counts with the write-up.
+
+## 5. Ideas for extending it
+
+- **Group password sprays into campaigns,** like brute force (see `DESIGN.md` 2b)
 
 - A **web login brute force** rule (`POST /login` answered with 401/403, many times from one IP)
 - **Off-hours admin logins** (`root`/`deploy` logging in at 02:00-05:00 from a non-internal IP)
