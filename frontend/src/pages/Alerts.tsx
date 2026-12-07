@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Card, Empty, ErrorBox, IpLink, Loading, Pagination, SeverityBadge, StatusBadge } from '../components/ui'
+import { AlertSource, Card, Empty, ErrorBox, Loading, Pagination, SeverityBadge, StatusBadge } from '../components/ui'
 import { patch, qs, type AlertRow, type AlertStatus } from '../lib/api'
 import { STATUS_LABEL, fmtDuration, fmtNum, fmtTime } from '../lib/format'
 import { useApi } from '../lib/hooks'
@@ -131,7 +131,7 @@ export default function Alerts() {
                     <td><Link className="link" to={`/alerts/${a.id}`} onClick={(e) => e.stopPropagation()}>{a.rule_name}</Link>
                       <div className="muted small">{a.mitre_technique}</div></td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      <IpLink ip={a.src_ip} />
+                      <AlertSource ip={a.src_ip} network={a.src_network} isNetwork={a.is_network} ipCount={a.ip_count ?? undefined} />
                       {a.username && <div className="muted small">user: {a.username}</div>}
                     </td>
                     <td>{fmtTime(a.first_seen)}</td>

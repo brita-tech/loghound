@@ -65,6 +65,39 @@ def test_campaign_grows_when_attacker_returns_in_a_later_upload(db, load):
     assert alert["details"]["bursts"] == 2 and alert["event_count"] == 24
 
 
+def test_attacker_rotating_ips_in_one_subnet_is_one_alert(db, load):
+    # three addresses in 198.51.100.0/24 take turns, an hour apart
+    load("ssh", _burst(0, ip="198.51.100.10") + _burst(3600, ip="198.51.100.11")
+         + _burst(7200, ip="198.51.100.12"))
+    assert run_rule(db, "detect_ssh_brute_force") == 1
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert str(alert["src_network"]) == "198.51.100.0/24"
+    assert alert["details"]["attacking_ips"] == 3 and alert["event_count"] == 36
+
+
+def test_different_subnets_stay_separate(db, load):
+    load("ssh", _burst(0, ip="198.51.100.10") + _burst(60, ip="203.0.113.10"))
+    assert run_rule(db, "detect_ssh_brute_force") == 2
+
+
+def test_single_ip_campaign_is_narrowed_to_that_ip(db, load):
+    load("ssh", _burst(0, ip="198.51.100.10"))
+    run_rule(db, "detect_ssh_brute_force")
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert str(alert["src_network"]) == "198.51.100.10/32"   # doesn't claim the whole /24
+
+
+def test_login_from_neighbour_ip_after_subnet_brute_force_is_compromise(db, load):
+    # brute force from .10 and .11, then the attacker logs in from .12 - same network
+    lines = _burst(0, ip="198.51.100.10") + _burst(120, ip="198.51.100.11")
+    lines.append(ssh(at(300), "Accepted password for deploy from 198.51.100.12 port 1 ssh2"))
+    load("ssh", lines)
+    run_rule(db, "detect_ssh_brute_force")
+    assert run_rule(db, "detect_compromise_after_brute_force") == 1
+    [alert] = alerts_for(db, "compromise_after_brute_force")
+    assert alert["details"]["login_ip"] == "198.51.100.12"
+
+
 def test_detection_is_idempotent(db, load):
     load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
     assert run_rule(db, "detect_ssh_brute_force") == 1

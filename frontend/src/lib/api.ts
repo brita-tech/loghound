@@ -70,6 +70,9 @@ export interface AlertRow {
   severity: Severity
   mitre_technique: string
   assigned_to: string | null
+  src_network?: string | null
+  is_network?: boolean
+  ip_count?: number | null
 }
 
 export interface EventRow {

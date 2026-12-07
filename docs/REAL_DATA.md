@@ -12,8 +12,8 @@ The demo data is synthetic. To check that LogHound works on the real world, I ra
 | Login events extracted | **345,056** (344,874 failures, 182 successes) |
 | Attacking IPs | 1,010 |
 | Distinct usernames tried | 1,751 |
-| Brute-force campaigns detected | 306, from 186 IPs |
-| Password-spray campaigns detected | 136, from 83 IPs (63 of which also brute-forced) |
+| Brute-force campaigns detected | 257, from 186 IPs (14 of them spanning several IPs in one /24) |
+| Password-spray campaigns detected | 116, from 83 IPs (63 of which also brute-forced) |
 | Successful logins after an attack | **0**: no attacker got in |
 | Alerts on the 9 real users of the server | **0** false positives |
 
@@ -73,7 +73,15 @@ The password-spray rule had the same problem (one IP ran 31 separate sprays over
 
 **Across both rules: 766 → 442 alerts (−42%).** The noisiest attacker before, `103.99.0.122`, went from 37 alerts to 12. The IPs with the most alerts now are three `5.188.10.x` addresses (17-21 each), which is what's left to solve:
 
-What's left is a judgment call, not a bug: three sprayers in the same network (`5.188.10.156`, `.180`, `.182`) return every 25-40 hours, just outside the 24-hour campaign window, so each still gets ~10 alerts. Widening the window to 48 h would merge them, but it would also merge unrelated attacks days apart. Grouping by network (`/24`) instead of single IP is the better next step.
+Three sprayers in the same network (`5.188.10.156`, `.180`, `.182`) took turns, each returning every 25-40 hours, just outside the 24-hour window, so each still got ~10 alerts per rule. Widening the window to 48 h would have merged them, but it would also merge unrelated attacks days apart. **Grouping by network instead of by single IP was the better fix:** 37 /24 networks had more than one attacking IP (e.g. 10 addresses in `218.65.30.0/24` made 35,589 attempts between them). Campaigns are now built per `/24` (`/64` for IPv6), and a campaign from a single IP is still narrowed to that one address.
+
+| Stage | Alerts |
+|---|---|
+| One alert per burst (original) | 766 |
+| + campaigns per IP | 442 |
+| + campaigns per `/24` network | **373 (−51% overall)** |
+
+The `5.188.10.x` network went from ~58 alerts across its three IPs to 11. The compromise rule now also matches a successful login from *any* address in the attacking network: brute-forcing from one IP and logging in from its neighbour is the same attacker.
 
 ## Threat intel: what AbuseIPDB says about these attackers today
 
@@ -97,7 +105,7 @@ The breadth of the attack is global, but its volume is not: Chinese IPs (mostly 
 
 ## Still open
 
-- **Attackers that rotate through a network** (`5.188.10.x`) are still tracked per IP. Grouping campaigns by `/24` subnet would merge them.
+- **A /24 can hold unrelated machines** (e.g. different customers of one cloud provider), so two separate attackers could share a campaign. Each alert lists its individual IPs so an analyst can tell, and the busiest one is shown first.
 - **Location-based rules can't fire here:** impossible travel needs coordinates, and the 182 successful logins came from IPs without alerts, so they weren't enriched. A real GeoIP database (MaxMind GeoLite2) would cover every IP.
 - **Lookups run one at a time** (~0.45 s each). A batch of 100 takes ~45 s; running a few in parallel would cut that.
 

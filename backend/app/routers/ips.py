@@ -58,7 +58,7 @@ def ip_profile(ip: str):
         intel = threat_intel.get_cached(conn, ip)
         alerts = conn.execute(
             """SELECT id, rule_name, severity, status, first_seen, event_count
-               FROM v_alerts WHERE src_ip = %s::inet ORDER BY first_seen DESC""",
+               FROM v_alerts WHERE %s::inet <<= src_network ORDER BY first_seen DESC""",
             (ip,),
         ).fetchall()
         # Day-of-week x hour-of-day activity grid (for a heatmap).

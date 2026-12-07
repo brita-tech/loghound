@@ -258,3 +258,4 @@ input[type='radio'], input[type='checkbox'] { accent-color: var(--accent); box-s
 /* ---- threat intel ---- */
 .intel-score { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .intel-details { margin-top: 4px; }
+.source-net { display: inline-flex; flex-direction: column; gap: 2px; }

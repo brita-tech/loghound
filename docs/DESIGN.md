@@ -33,6 +33,9 @@ The rules are PL/pgSQL functions (`db/init/03_detections.sql`). The alternative 
 
 On real data, one alert per burst produced 571 alerts for 186 IPs (31 for one attacker), because attackers return session after session for days. I measured first: widening the burst gap to an hour still left 31 alerts for that IP. So the rule applies gaps-and-islands **twice**: failures → bursts (60 s gap), then bursts → campaigns (24 h gap), with one alert per campaign. Result: 306 alerts, at most 11 per IP. The password-spray rule uses the same two levels (sprays → campaigns): 195 → 136 alerts.
 
+> **Q: Why group by /24 instead of widening the time window?**
+> The remaining duplicates came from attackers rotating through neighbouring addresses, not from long pauses. Widening the window would merge unrelated attacks days apart; grouping by network targets the actual cause. A burst is still per IP (it's one connection source), and only campaigns are per network, with the gap measured against the running max end time since sibling IPs overlap. Real data: 442 → 373 alerts.
+
 > **Q: Why not just raise the threshold?**
 > Thresholds change *what* counts as an attack. Grouping changes how many times you're told about the *same* attack. Raising the threshold would hide slow attackers; grouping keeps every attack visible but reports it once. That's why production SIEMs have alert grouping or suppression.
 
@@ -127,7 +130,7 @@ Indexes aren't free: each one slows down `COPY` and takes disk space. That's why
 - **The new-country rule reads each user's full login history** (it needs the baseline). That's fine because successful logins are a tiny share of events, but it would need a per-user summary table at very large scale.
 - **The login rate limiter is in memory,** so it doesn't work across multiple API replicas (see section 8).
 - **No line-level dedupe:** uploading the same file twice duplicates events. A fix would hash each raw line into a unique column.
-- **Campaigns are per IP.** Attackers rotating through one network (e.g. `5.188.10.156`, `.180`, `.182` in the real data) still get separate alerts; grouping by `/24` subnet would merge them.
+- **Campaigns group a whole /24.** That merges attackers who rotate addresses, but it can also merge unrelated machines in one cloud range. Each alert lists its IPs so an analyst can tell them apart.
 - **Classic syslog timestamps have no year or timezone.** The parser handles the Dec → Jan rollover, but the first line's year must be given (`--year`), and times are assumed to be UTC.
 - **Brute-force campaigns longer than 7 days** can be split into two alerts on incremental runs, because uploads only look back 7 days to keep detection fast.
 - **The GeoIP table is a small sample,** not real data. Real deployments would load MaxMind GeoLite2.

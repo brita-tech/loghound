@@ -45,7 +45,6 @@ See [`REAL_DATA.md`](REAL_DATA.md#reproduce-it): load 655k lines from a real SSH
 
 ## 5. Ideas for extending it
 
-- **Group campaigns by /24 subnet** instead of single IP (attackers rotating through one network, see `REAL_DATA.md`)
 
 - A **web login brute force** rule (`POST /login` answered with 401/403, many times from one IP)
 - **Off-hours admin logins** (`root`/`deploy` logging in at 02:00-05:00 from a non-internal IP)

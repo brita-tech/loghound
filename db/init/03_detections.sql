@@ -38,62 +38,84 @@ BEGIN
         SELECT *, SUM(starts_burst) OVER (PARTITION BY src_ip ORDER BY event_time
                                           ROWS UNBOUNDED PRECEDING) AS burst_id
         FROM failures
-    ), bursts AS (                                   -- level 1: bursts
-        SELECT src_ip, burst_id,
+    ), bursts AS (                                   -- level 1: bursts (per IP)
+        SELECT src_ip, burst_id, attack_network(src_ip) AS net,
                min(event_time) AS first_seen,
                max(event_time) AS last_seen,
                count(*)        AS attempts
         FROM numbered
         GROUP BY src_ip, burst_id
         HAVING count(*) >= 10
-    ), burst_gaps AS (                               -- level 2: bursts -> campaigns
+    ), burst_gaps AS (                               -- level 2: bursts -> campaigns (per /24)
+        -- Grouped by NETWORK, not IP: attackers rotate addresses inside a
+        -- subnet (5.188.10.156/.180/.182 in the real data). Bursts from
+        -- different IPs overlap in time, so the gap is measured against the
+        -- latest end seen so far in the network (a running max), not LAG().
         SELECT *,
-               CASE WHEN first_seen - LAG(last_seen) OVER w <= interval '24 hours'
+               CASE WHEN first_seen - max(last_seen) OVER w <= interval '24 hours'
                     THEN 0 ELSE 1 END AS starts_campaign
         FROM bursts
-        WINDOW w AS (PARTITION BY src_ip ORDER BY first_seen)
+        WINDOW w AS (PARTITION BY net ORDER BY first_seen
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
     ), campaign_bursts AS (
-        SELECT *, SUM(starts_campaign) OVER (PARTITION BY src_ip ORDER BY first_seen
+        SELECT *, SUM(starts_campaign) OVER (PARTITION BY net ORDER BY first_seen
                                              ROWS UNBOUNDED PRECEDING) AS campaign_id
         FROM burst_gaps
     ), campaigns AS (
-        SELECT cb.src_ip, cb.campaign_id,
-               min(cb.first_seen) AS first_seen,
-               max(cb.last_seen)  AS last_seen,
-               count(*)           AS bursts,
-               sum(cb.attempts)   AS attempts,
+        SELECT cb.net, cb.campaign_id,
+               min(cb.first_seen)        AS first_seen,
+               max(cb.last_seen)         AS last_seen,
+               count(*)                  AS bursts,
+               sum(cb.attempts)          AS attempts,
+               count(DISTINCT cb.src_ip) AS ip_count,
                max(cb.attempts / GREATEST(extract(epoch FROM cb.last_seen - cb.first_seen) / 60, 1))
-                                  AS peak_per_minute
+                                         AS peak_per_minute
         FROM campaign_bursts cb
-        GROUP BY cb.src_ip, cb.campaign_id
+        GROUP BY cb.net, cb.campaign_id
         HAVING max(cb.last_seen) >= p_since           -- only campaigns touched by new data
+    ), campaign_ips AS (                             -- attempts per IP inside each campaign
+        SELECT net, campaign_id, src_ip, sum(attempts) AS attempts
+        FROM campaign_bursts
+        GROUP BY net, campaign_id, src_ip
+    ), ip_lists AS (
+        SELECT net, campaign_id,
+               (array_agg(src_ip ORDER BY attempts DESC))[1]           AS top_ip,   -- the busiest address
+               (array_agg(host(src_ip) ORDER BY attempts DESC))[1:20] AS ips
+        FROM campaign_ips
+        GROUP BY net, campaign_id
     ), campaign_users AS (
         -- one hash join of failures -> their burst -> its campaign. (A first version
         -- used a correlated subquery per campaign and took 9.4 s on the real data.)
-        SELECT cb.src_ip, cb.campaign_id,
+        SELECT cb.net, cb.campaign_id,
                count(DISTINCT n.username)             AS distinct_users,
                (array_agg(DISTINCT n.username))[1:10] AS sample_users
         FROM campaign_bursts cb
         JOIN numbered n ON n.src_ip = cb.src_ip AND n.burst_id = cb.burst_id
-        GROUP BY cb.src_ip, cb.campaign_id
+        GROUP BY cb.net, cb.campaign_id
     ), with_users AS (
-        SELECT c.*, u.distinct_users, u.sample_users
+        SELECT c.*, u.distinct_users, u.sample_users, l.top_ip, l.ips
         FROM campaigns c
-        JOIN campaign_users u USING (src_ip, campaign_id)
+        JOIN campaign_users u USING (net, campaign_id)
+        JOIN ip_lists l USING (net, campaign_id)
     ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, details)
         SELECT v_rule,
-               'ssh_brute_force:' || host(src_ip) || ':' || extract(epoch FROM first_seen)::bigint,
-               src_ip, first_seen, last_seen, attempts,
+               'ssh_brute_force:' || net || ':' || extract(epoch FROM first_seen)::bigint,
+               top_ip,
+               CASE WHEN ip_count > 1 THEN net END,   -- one IP: the trigger narrows it to /32
+               first_seen, last_seen, attempts,
                jsonb_build_object(
                    'attempts', attempts,
                    'bursts', bursts,
+                   'attacking_ips', ip_count,
+                   'ips', to_jsonb(ips),
                    'distinct_users', distinct_users,
                    'sample_users', to_jsonb(sample_users),
                    'peak_attempts_per_minute', round(peak_per_minute::numeric, 1))
         FROM with_users
         ON CONFLICT (dedupe_key) DO UPDATE
-            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network,
+                last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count
         RETURNING (xmax = 0) AS inserted          -- xmax = 0 => row was inserted, not updated
     )
@@ -130,8 +152,8 @@ BEGIN
         SELECT *, SUM(starts_island) OVER (PARTITION BY src_ip ORDER BY event_time
                                            ROWS UNBOUNDED PRECEDING) AS island_id
         FROM failures
-    ), islands AS (                                  -- level 1: individual sprays
-        SELECT src_ip, island_id,
+    ), islands AS (                                  -- level 1: individual sprays (per IP)
+        SELECT src_ip, island_id, attack_network(src_ip) AS net,
                min(event_time) AS first_seen,
                max(event_time) AS last_seen,
                count(*)        AS attempts
@@ -139,48 +161,64 @@ BEGIN
         GROUP BY src_ip, island_id
         HAVING count(DISTINCT username) >= 5
            AND count(*)::numeric / count(DISTINCT username) <= 3   -- few tries per user = spray, not brute force
-    ), island_gaps AS (                              -- level 2: sprays -> campaigns
+    ), island_gaps AS (                              -- level 2: sprays -> campaigns (per /24)
         -- Same alert-fatigue fix as brute force: on the real data one IP ran
-        -- 31 separate sprays over four weeks and got 31 alerts.
+        -- 31 separate sprays over four weeks and got 31 alerts. Grouped by
+        -- network (running max end, since sprays from sibling IPs overlap).
         SELECT *,
-               CASE WHEN first_seen - LAG(last_seen) OVER w <= interval '24 hours'
+               CASE WHEN first_seen - max(last_seen) OVER w <= interval '24 hours'
                     THEN 0 ELSE 1 END AS starts_campaign
         FROM islands
-        WINDOW w AS (PARTITION BY src_ip ORDER BY first_seen)
+        WINDOW w AS (PARTITION BY net ORDER BY first_seen
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
     ), campaign_islands AS (
-        SELECT *, SUM(starts_campaign) OVER (PARTITION BY src_ip ORDER BY first_seen
+        SELECT *, SUM(starts_campaign) OVER (PARTITION BY net ORDER BY first_seen
                                              ROWS UNBOUNDED PRECEDING) AS campaign_id
         FROM island_gaps
     ), campaigns AS (
-        SELECT ci.src_ip, ci.campaign_id,
-               min(ci.first_seen) AS first_seen,
-               max(ci.last_seen)  AS last_seen,
-               count(*)           AS sprays,
-               sum(ci.attempts)   AS attempts
+        SELECT ci.net, ci.campaign_id,
+               min(ci.first_seen)        AS first_seen,
+               max(ci.last_seen)         AS last_seen,
+               count(*)                  AS sprays,
+               sum(ci.attempts)          AS attempts,
+               count(DISTINCT ci.src_ip) AS ip_count
         FROM campaign_islands ci
-        GROUP BY ci.src_ip, ci.campaign_id
+        GROUP BY ci.net, ci.campaign_id
         HAVING max(ci.last_seen) >= p_since           -- only campaigns touched by new data
+    ), ip_lists AS (
+        SELECT net, campaign_id,
+               (array_agg(src_ip ORDER BY attempts DESC))[1]           AS top_ip,
+               (array_agg(host(src_ip) ORDER BY attempts DESC))[1:20] AS ips
+        FROM (SELECT net, campaign_id, src_ip, sum(attempts) AS attempts
+              FROM campaign_islands GROUP BY net, campaign_id, src_ip) per_ip
+        GROUP BY net, campaign_id
     ), campaign_users AS (                           -- one hash join, not a subquery per campaign
-        SELECT ci.src_ip, ci.campaign_id,
+        SELECT ci.net, ci.campaign_id,
                count(DISTINCT n.username)             AS distinct_users,
                (array_agg(DISTINCT n.username))[1:25] AS usernames
         FROM campaign_islands ci
         JOIN numbered n ON n.src_ip = ci.src_ip AND n.island_id = ci.island_id
-        GROUP BY ci.src_ip, ci.campaign_id
+        GROUP BY ci.net, ci.campaign_id
     ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, first_seen, last_seen, event_count, details)
         SELECT v_rule,
-               'password_spray:' || host(c.src_ip) || ':' || extract(epoch FROM c.first_seen)::bigint,
-               c.src_ip, c.first_seen, c.last_seen, c.attempts,
+               'password_spray:' || c.net || ':' || extract(epoch FROM c.first_seen)::bigint,
+               l.top_ip,
+               CASE WHEN c.ip_count > 1 THEN c.net END,
+               c.first_seen, c.last_seen, c.attempts,
                jsonb_build_object('sprays', c.sprays,
+                                  'attacking_ips', c.ip_count,
+                                  'ips', to_jsonb(l.ips),
                                   'distinct_users', u.distinct_users,
                                   'usernames', to_jsonb(u.usernames),
                                   'duration_minutes',
                                   round((extract(epoch FROM c.last_seen - c.first_seen) / 60)::numeric, 1))
         FROM campaigns c
-        JOIN campaign_users u USING (src_ip, campaign_id)
+        JOIN campaign_users u USING (net, campaign_id)
+        JOIN ip_lists l USING (net, campaign_id)
         ON CONFLICT (dedupe_key) DO UPDATE
-            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
+            SET src_ip = EXCLUDED.src_ip, src_network = EXCLUDED.src_network,
+                last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count
         RETURNING (xmax = 0) AS inserted
     )
@@ -191,6 +229,9 @@ END $$;
 -- ---------------------------------------------------------------------------
 -- T1078 Successful login after brute force: joins events back to alerts.
 -- Must run after detect_ssh_brute_force (rules run in id order).
+-- Matches a login from ANY address in the attacking network (src_ip <<=
+-- src_network): brute-forcing from one IP and logging in from its neighbour
+-- is still the same attacker.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION detect_compromise_after_brute_force(p_since timestamptz DEFAULT '-infinity')
 RETURNS int LANGUAGE plpgsql AS $$
@@ -201,21 +242,22 @@ DECLARE
 BEGIN
     WITH hits AS (
         SELECT DISTINCT ON (a.id)                      -- first successful login per brute-force alert
-               a.id AS brute_alert_id, a.src_ip, a.first_seen AS attack_started,
+               a.id AS brute_alert_id, e.src_ip AS login_ip, a.src_network, a.first_seen AS attack_started,
                a.event_count AS failed_attempts, e.username, e.event_time AS login_time, e.id AS event_id
         FROM alerts a
         JOIN events e
-          ON e.src_ip = a.src_ip
+          ON e.src_ip <<= a.src_network
          AND e.event_type = 'auth_success'
          AND e.event_time BETWEEN a.first_seen AND a.last_seen + interval '30 minutes'
         WHERE a.rule_id = v_brute
           AND e.event_time >= p_since
         ORDER BY a.id, e.event_time
     ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, username, first_seen, last_seen, event_count, details)
-        SELECT v_rule, 'compromise:' || brute_alert_id, src_ip, username,
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, src_network, username, first_seen, last_seen, event_count, details)
+        SELECT v_rule, 'compromise:' || brute_alert_id, login_ip, src_network, username,
                attack_started, login_time, failed_attempts + 1,
                jsonb_build_object('brute_force_alert_id', brute_alert_id,
+                                  'login_ip', host(login_ip),
                                   'failed_attempts_before_success', failed_attempts,
                                   'success_event_id', event_id,
                                   'compromised_user', username)

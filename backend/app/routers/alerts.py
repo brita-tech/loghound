@@ -1,3 +1,4 @@
+from ipaddress import ip_address
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -39,12 +40,19 @@ def list_alerts(
     if rule:
         where.append(sql.SQL("rule_slug = %s")); params.append(rule)
     if ip:
-        where.append(sql.SQL("host(src_ip) = %s")); params.append(ip)
+        try:
+            ip = str(ip_address(ip))
+        except ValueError:
+            raise HTTPException(422, "ip must be an IP address")
+        # matches single-IP alerts AND network campaigns that contain this IP
+        where.append(sql.SQL("%s::inet <<= src_network")); params.append(ip)
 
     # count(*) OVER () returns the total match count alongside each row,
     # so we get the page AND the total in one round trip.
     query = sql.SQL("""
-        SELECT id, status, host(src_ip) AS src_ip, username, first_seen, last_seen, event_count,
+        SELECT id, status, host(src_ip) AS src_ip, src_network::text AS src_network, is_network,
+               (details->>'attacking_ips')::int AS ip_count,
+               username, first_seen, last_seen, event_count,
                rule_slug, rule_name, severity, mitre_technique, assigned_to,
                count(*) OVER () AS total
         FROM v_alerts
@@ -81,11 +89,11 @@ def get_alert(alert_id: int, _user: dict = Depends(get_current_user)):
             """SELECT id, event_time, event_type, host(src_ip) AS src_ip, username,
                       http_method, http_path, http_status, raw
                FROM events
-               WHERE (src_ip = %(ip)s::inet OR (%(ip)s IS NULL AND username = %(user)s))
+               WHERE (src_ip <<= %(net)s::cidr OR (%(net)s IS NULL AND username = %(user)s))
                  AND event_time BETWEEN %(start)s - interval '5 minutes' AND %(end)s + interval '5 minutes'
                ORDER BY event_time
                LIMIT 300""",
-            {"ip": alert["src_ip"], "user": alert["username"],
+            {"net": alert["src_network"], "user": alert["username"],
              "start": alert["first_seen"], "end": alert["last_seen"]},
         ).fetchall()
 
@@ -116,9 +124,9 @@ def get_alert(alert_id: int, _user: dict = Depends(get_current_user)):
         related = conn.execute(
             """SELECT id, rule_name, severity, status, first_seen
                FROM v_alerts
-               WHERE src_ip = %s::inet AND id <> %s
+               WHERE src_network && %s::cidr AND id <> %s     -- overlapping networks
                ORDER BY first_seen DESC LIMIT 10""",
-            (alert["src_ip"], alert_id),
+            (alert["src_network"], alert_id),
         ).fetchall() if alert["src_ip"] else []
 
         intel = (threat_intel.get_cached(conn, alert["src_ip"])

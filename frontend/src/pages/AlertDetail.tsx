@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { IntelCard } from '../components/Intel'
-import { Card, DetailsList, ErrorBox, IpLink, Loading, SeverityBadge, StatusBadge } from '../components/ui'
+import { AlertSource, Card, DetailsList, ErrorBox, IpLink, Loading, SeverityBadge, StatusBadge } from '../components/ui'
 import { patch, post, type AlertRow, type AlertStatus, type EventRow, type Intel, type User } from '../lib/api'
 import { EVENT_LABEL, STATUS_LABEL, fmtDuration, fmtNum, fmtTime, humanize, mitreUrl } from '../lib/format'
 import { useApi } from '../lib/hooks'
@@ -66,7 +66,12 @@ export default function AlertDetail() {
             <StatusBadge status={a.status} />
             <span className="muted">Alert #{a.id}</span>
           </div>
-          <h1>{a.rule_name}{a.src_ip && <> from <IpLink ip={a.src_ip} /></>}</h1>
+          <h1>{a.rule_name}{a.src_ip && <> from {a.is_network ? <span className="mono">{a.src_network}</span> : <IpLink ip={a.src_ip} />}</>}</h1>
+          {a.is_network && (
+            <p className="small">
+              <AlertSource ip={a.src_ip} network={a.src_network} isNetwork ipCount={Number(a.details.attacking_ips) || undefined} />
+            </p>
+          )}
           <p className="muted">{a.rule_description}</p>
         </div>
       </header>
@@ -161,7 +166,7 @@ export default function AlertDetail() {
           </Card>
 
           {data.related.length > 0 && (
-            <Card title="Other alerts from this IP">
+            <Card title={a.is_network ? "Other alerts from this network" : "Other alerts from this IP"}>
               <ul className="alert-feed">
                 {data.related.map((r) => (
                   <li key={r.id}><Link to={`/alerts/${r.id}`}>

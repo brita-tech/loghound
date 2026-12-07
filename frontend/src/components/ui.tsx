@@ -101,3 +101,17 @@ export function RiskBar({ score }: { score: number }) {
     </span>
   )
 }
+
+/** Where an alert came from: one IP, or a subnet campaign ("5.188.10.0/24 · 3 IPs"). */
+export function AlertSource({ ip, network, isNetwork, ipCount }:
+  { ip: string | null; network?: string | null; isNetwork?: boolean; ipCount?: number }) {
+  if (!ip) return <span className="muted">-</span>
+  if (!isNetwork || !network) return <IpLink ip={ip} />
+  return (
+    <span className="source-net">
+      <Link className="mono link" to={`/events?ip=${encodeURIComponent(network)}`}
+            title="All events from this network">{network}</Link>
+      <span className="muted small">{ipCount ? `${ipCount} IPs` : 'network'} · busiest <IpLink ip={ip} /></span>
+    </span>
+  )
+}

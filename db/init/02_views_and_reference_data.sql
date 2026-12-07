@@ -38,7 +38,9 @@ SELECT a.id, a.status, a.src_ip, a.username, a.first_seen, a.last_seen,
        r.severity, r.mitre_technique,
        CASE r.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3
                        WHEN 'medium' THEN 2 ELSE 1 END AS severity_rank,
-       u.username AS assigned_to
+       u.username AS assigned_to,
+       a.src_network,
+       masklen(a.src_network) < CASE WHEN family(a.src_network) = 4 THEN 32 ELSE 128 END AS is_network
 FROM alerts a
 JOIN detection_rules r ON r.id = a.rule_id
 LEFT JOIN app_users u ON u.id = a.assigned_to;
@@ -58,10 +60,12 @@ WITH ev AS (
     FROM events
     GROUP BY src_ip
 ), al AS (
-    SELECT src_ip, count(*) AS alert_count, max(severity_rank) AS max_severity_rank
-    FROM v_alerts
-    WHERE src_ip IS NOT NULL
-    GROUP BY src_ip
+    -- an alert counts against every IP inside its network (src_ip <<= src_network),
+    -- so all 10 addresses of a /24 campaign share its alert
+    SELECT ev.src_ip, count(*) AS alert_count, max(a.severity_rank) AS max_severity_rank
+    FROM ev
+    JOIN v_alerts a ON ev.src_ip <<= a.src_network
+    GROUP BY ev.src_ip
 )
 SELECT ev.*,
        COALESCE(al.alert_count, 0)       AS alert_count,
