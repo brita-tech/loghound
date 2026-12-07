@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Pull completed days of Cowrie honeypot logs and load them into LogHound.
+# Pull completed days of honeypot logs (Cowrie SSH + decoy website) into LogHound.
 #
 #   bash tools/sync_honeypot.sh            (server IP from HONEYPOT_HOST in .env)
 #
@@ -25,21 +25,33 @@ DIR="data/honeypot"            # gitignored
 remote() { ssh -i "$KEY" -p "$PORT" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
                "$SSH_USER@$HOST" "$@"; }
 
-LOGDIR="$(remote "sudo docker volume inspect cowrie-var -f '{{.Mountpoint}}'")/log/cowrie"
+COWRIE_DIR="$(remote "sudo docker volume inspect cowrie-var -f '{{.Mountpoint}}'")/log/cowrie"
+WEB_DIR=/var/log/honeyweb
+TODAY="$(remote "date -u +%F")"       # server's UTC date: today's files are still being written
 mkdir -p "$DIR"
 
-files=$(remote "sudo ls $LOGDIR" | grep -E '^cowrie\.json\..+' || true)
-if [ -z "$files" ]; then
-    echo "No completed days yet (logs rotate at midnight UTC). Today so far:"
-    remote "sudo grep -c '\"cowrie.login' $LOGDIR/cowrie.json || true" | sed 's/^/  login attempts: /'
-    exit 0
-fi
-
-for f in $files; do
+# pull <remote dir> <file> <loghound type>: download once, load once
+pull() {
+    local dir="$1" f="$2" type="$3"
     if [ ! -s "$DIR/$f" ]; then
         echo "downloading $f"
-        remote "sudo cat $LOGDIR/$f" > "$DIR/$f.part" && mv "$DIR/$f.part" "$DIR/$f"
+        remote "sudo cat $dir/$f" > "$DIR/$f.part" && mv "$DIR/$f.part" "$DIR/$f"
     fi
     MSYS_NO_PATHCONV=1 docker compose cp "$DIR/$f" "api:/tmp/$f" >/dev/null
-    docker compose exec -T api python -m scripts.load_file "/tmp/$f" --type honeypot --skip-loaded
-done
+    docker compose exec -T api python -m scripts.load_file "/tmp/$f" --type "$type" --skip-loaded
+}
+
+# SSH honeypot: Cowrie rotates cowrie.json at midnight UTC -> cowrie.json.<date>
+ssh_files=$(remote "sudo ls $COWRIE_DIR" | grep -E '^cowrie\.json\..+' || true)
+# decoy website: nginx writes access-YYYY-MM-DD.log; skip today's (still growing)
+web_files=$(remote "ls $WEB_DIR 2>/dev/null" | grep -E '^access-[0-9]{4}-[0-9]{2}-[0-9]{2}\.log$' \
+            | grep -v "access-$TODAY.log" || true)
+
+for f in $ssh_files; do pull "$COWRIE_DIR" "$f" honeypot; done
+for f in $web_files; do pull "$WEB_DIR" "$f" web; done
+
+if [ -z "$ssh_files$web_files" ]; then
+    echo "No completed days yet (new files start at midnight UTC). Today so far:"
+    remote "sudo grep -c '\"cowrie.login' $COWRIE_DIR/cowrie.json || true" | sed 's/^/  SSH login attempts: /'
+    remote "wc -l < $WEB_DIR/access-$TODAY.log 2>/dev/null || echo 0" | sed 's/^/  web requests:       /'
+fi

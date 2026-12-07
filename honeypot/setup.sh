@@ -5,6 +5,7 @@
 #   phase 1:  sudo bash setup.sh prepare   - updates, firewall, real SSH ALSO on $ADMIN_PORT
 #   (verify you can log in on $ADMIN_PORT from your own machine!)
 #   phase 2:  sudo bash setup.sh honeypot  - real SSH ONLY on $ADMIN_PORT, Cowrie takes port 22
+#   optional: sudo bash setup.sh web       - static decoy website on port 80 (copy honeypot/web to /tmp/honeyweb first)
 #
 # Two phases so a mistake (e.g. a cloud firewall that blocks $ADMIN_PORT) can't
 # lock you out: port 22 keeps working until you've proven $ADMIN_PORT works.
@@ -87,8 +88,34 @@ honeypot() {
     log "Honeypot is live. Logs: $(docker volume inspect cowrie-var -f '{{.Mountpoint}}')/log/cowrie/"
 }
 
+web() {
+    # needs honeypot/web/{index.html,nginx.conf} copied to /tmp/honeyweb first
+    local src=/tmp/honeyweb site=/opt/honeyweb
+    log "Installing the decoy website (static nginx) on port 80"
+    install -d -m 755 "$site/html" "$site/conf"
+    install -m 644 "$src/index.html" "$site/html/index.html"
+    install -m 644 "$src/nginx.conf" "$site/conf/default.conf"
+    # nginx workers run as uid 101 inside the official image; let them write logs
+    install -d -m 755 -o 101 -g 101 /var/log/honeyweb
+
+    ufw allow 80/tcp
+    docker rm -f honeyweb 2>/dev/null || true
+    docker run -d --name honeyweb --restart unless-stopped \
+        -p 80:80 \
+        --memory 128m --cpus 0.5 \
+        --read-only --tmpfs /var/cache/nginx --tmpfs /var/run \
+        -v "$site/html:/usr/share/nginx/html:ro" \
+        -v "$site/conf/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+        -v /var/log/honeyweb:/var/log/honeyweb \
+        nginx:alpine
+    sleep 3
+    docker ps --filter name=honeyweb --format '{{.Names}}: {{.Status}}'
+    log "Decoy website is live. Logs: /var/log/honeyweb/access-YYYY-MM-DD.log"
+}
+
 case "${1:-}" in
     prepare)  prepare ;;
     honeypot) honeypot ;;
-    *) echo "usage: sudo bash $0 prepare|honeypot" >&2; exit 2 ;;
+    web)      web ;;
+    *) echo "usage: sudo bash $0 prepare|honeypot|web" >&2; exit 2 ;;
 esac
