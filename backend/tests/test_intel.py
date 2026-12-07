@@ -16,11 +16,16 @@ FAKE_RESPONSE = {
 
 
 @pytest.fixture
-def intel(monkeypatch):
-    """threat_intel with a fake key, a budget of 3, and a fake AbuseIPDB."""
+def intel(monkeypatch, db):
+    """threat_intel with a fake key, room for 3 more lookups today, and a fake AbuseIPDB.
+
+    The budget is relative to the real lookups already made today - an absolute
+    budget broke these tests as soon as the real enrichment had run.
+    """
     from app import threat_intel
     monkeypatch.setattr(threat_intel, "settings",
-                        replace(threat_intel.settings, abuseipdb_api_key="test-secret-key", intel_daily_budget=3))
+                        replace(threat_intel.settings, abuseipdb_api_key="test-secret-key",
+                                intel_daily_budget=threat_intel.checks_today(db) + 3))
     calls = []
 
     def fake_fetch(ip):

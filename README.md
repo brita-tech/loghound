@@ -18,7 +18,7 @@ PostgreSQL · FastAPI (Python) · React + TypeScript · Docker · GitHub Actions
    | Rule | MITRE | Key SQL technique |
    |---|---|---|
    | SSH brute force | T1110.001 | Gaps-and-islands **twice**: failures → bursts → campaigns, so a returning attacker is one alert |
-   | Password spraying | T1110.003 | Gaps-and-islands bursts, `COUNT(DISTINCT)` + attempts-per-user ratio in `HAVING` |
+   | Password spraying | T1110.003 | Two-level gaps-and-islands (attempts → sprays → campaigns), `COUNT(DISTINCT)` + attempts-per-user ratio in `HAVING` |
    | Successful login after brute force | T1078 | Joining events back to earlier alerts, `DISTINCT ON` |
    | Impossible travel | T1078 | `LAG()` per user + haversine distance + `LATERAL` GeoIP lookup |
    | First login from a new country | T1078 | `row_number()` per (user, country) + `count(*)` over preceding rows as a baseline |
@@ -35,7 +35,7 @@ LogHound was run on **655,146 lines from a real internet-facing SSH server** ([L
 - **93.9% of attempts targeted `root`**; one IP tried it 86,294 times
 - **0 false positives** on the server's 9 real users, and **0 compromises**
 - **Threat intel today:** 93% of attempts came from Chinese IPs, 39% of attacker IPs are rented cloud servers (DigitalOcean the most common), and 204 of 206 attacker IPs from 2018 are clean on AbuseIPDB now, which shows how quickly IP reputation expires
-- The real data exposed **3 bugs the synthetic data never did**, all fixed: rsyslog's `message repeated N times` lines hid 184,011 attempts (53% of the total), January timestamps sorted before December's, and per-burst alerting buried analysts in 571 alerts. Grouping bursts into campaigns cut that to **306 (−46%)**
+- The real data exposed **3 bugs the synthetic data never did**, all fixed: rsyslog's `message repeated N times` lines hid 184,011 attempts (53% of the total), January timestamps sorted before December's, and per-burst alerting buried analysts in alerts. Grouping attacks into campaigns cut total alerts from **766 to 442 (−42%)**
 
 | Alert detail with raw log evidence | IP profile with activity heatmap |
 |---|---|

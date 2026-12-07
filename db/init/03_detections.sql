@@ -108,6 +108,8 @@ END $$;
 -- buckets cut one spray into several alerts. Instead this uses the same
 -- gaps-and-islands technique as brute force, with a 5-minute gap: a spray
 -- "island" continues as long as attempts keep coming within 5 minutes.
+-- Then, like brute force, sprays from one IP are grouped into a campaign
+-- while it keeps returning within 24 hours: one alert per campaign.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION detect_password_spray(p_since timestamptz DEFAULT '-infinity')
 RETURNS int LANGUAGE plpgsql AS $$
@@ -121,33 +123,62 @@ BEGIN
                     THEN 0 ELSE 1 END AS starts_island
         FROM events
         WHERE event_type IN ('auth_failure', 'invalid_user')
-          AND event_time >= p_since
+          AND event_time >= p_since - interval '7 days'      -- see campaigns below
           AND username IS NOT NULL
         WINDOW w AS (PARTITION BY src_ip ORDER BY event_time)
     ), numbered AS (
         SELECT *, SUM(starts_island) OVER (PARTITION BY src_ip ORDER BY event_time
                                            ROWS UNBOUNDED PRECEDING) AS island_id
         FROM failures
-    ), islands AS (
-        SELECT src_ip,
+    ), islands AS (                                  -- level 1: individual sprays
+        SELECT src_ip, island_id,
                min(event_time) AS first_seen,
                max(event_time) AS last_seen,
-               count(*)        AS attempts,
-               count(DISTINCT username) AS distinct_users,
-               (array_agg(DISTINCT username))[1:25] AS usernames
+               count(*)        AS attempts
         FROM numbered
         GROUP BY src_ip, island_id
         HAVING count(DISTINCT username) >= 5
            AND count(*)::numeric / count(DISTINCT username) <= 3   -- few tries per user = spray, not brute force
+    ), island_gaps AS (                              -- level 2: sprays -> campaigns
+        -- Same alert-fatigue fix as brute force: on the real data one IP ran
+        -- 31 separate sprays over four weeks and got 31 alerts.
+        SELECT *,
+               CASE WHEN first_seen - LAG(last_seen) OVER w <= interval '24 hours'
+                    THEN 0 ELSE 1 END AS starts_campaign
+        FROM islands
+        WINDOW w AS (PARTITION BY src_ip ORDER BY first_seen)
+    ), campaign_islands AS (
+        SELECT *, SUM(starts_campaign) OVER (PARTITION BY src_ip ORDER BY first_seen
+                                             ROWS UNBOUNDED PRECEDING) AS campaign_id
+        FROM island_gaps
+    ), campaigns AS (
+        SELECT ci.src_ip, ci.campaign_id,
+               min(ci.first_seen) AS first_seen,
+               max(ci.last_seen)  AS last_seen,
+               count(*)           AS sprays,
+               sum(ci.attempts)   AS attempts
+        FROM campaign_islands ci
+        GROUP BY ci.src_ip, ci.campaign_id
+        HAVING max(ci.last_seen) >= p_since           -- only campaigns touched by new data
+    ), campaign_users AS (                           -- one hash join, not a subquery per campaign
+        SELECT ci.src_ip, ci.campaign_id,
+               count(DISTINCT n.username)             AS distinct_users,
+               (array_agg(DISTINCT n.username))[1:25] AS usernames
+        FROM campaign_islands ci
+        JOIN numbered n ON n.src_ip = ci.src_ip AND n.island_id = ci.island_id
+        GROUP BY ci.src_ip, ci.campaign_id
     ), upserted AS (
         INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
         SELECT v_rule,
-               'password_spray:' || host(src_ip) || ':' || extract(epoch FROM first_seen)::bigint,
-               src_ip, first_seen, last_seen, attempts,
-               jsonb_build_object('distinct_users', distinct_users, 'usernames', to_jsonb(usernames),
+               'password_spray:' || host(c.src_ip) || ':' || extract(epoch FROM c.first_seen)::bigint,
+               c.src_ip, c.first_seen, c.last_seen, c.attempts,
+               jsonb_build_object('sprays', c.sprays,
+                                  'distinct_users', u.distinct_users,
+                                  'usernames', to_jsonb(u.usernames),
                                   'duration_minutes',
-                                  round((extract(epoch FROM last_seen - first_seen) / 60)::numeric, 1))
-        FROM islands
+                                  round((extract(epoch FROM c.last_seen - c.first_seen) / 60)::numeric, 1))
+        FROM campaigns c
+        JOIN campaign_users u USING (src_ip, campaign_id)
         ON CONFLICT (dedupe_key) DO UPDATE
             SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count

@@ -102,11 +102,31 @@ def test_long_slow_spray_is_one_alert_not_several(db, load):
     assert alert["event_count"] == 21 and alert["details"]["distinct_users"] == 21
 
 
-def test_spray_pause_longer_than_gap_starts_new_alert(db, load):
-    first = [ssh(at(i * 60), f"Failed password for invalid user a{i} from 203.0.113.7 port 1 ssh2") for i in range(6)]
-    second = [ssh(at(3600 + i * 60), f"Failed password for invalid user b{i} from 203.0.113.7 port 1 ssh2") for i in range(6)]
-    load("ssh", first + second)
+def _spray(start_s, prefix, n=6, ip="203.0.113.7"):
+    return [ssh(at(start_s + i * 60), f"Failed password for invalid user {prefix}{i} from {ip} port 1 ssh2")
+            for i in range(n)]
+
+
+def test_repeated_sprays_from_one_ip_are_one_campaign_alert(db, load):
+    # two sprays an hour apart (separate sprays: the pause is > 5 min), same campaign
+    load("ssh", _spray(0, "a") + _spray(3600, "b"))
+    assert run_rule(db, "detect_password_spray") == 1
+    [alert] = alerts_for(db, "password_spray")
+    assert alert["details"]["sprays"] == 2 and alert["details"]["distinct_users"] == 12
+
+
+def test_spray_days_later_is_a_new_campaign(db, load):
+    load("ssh", _spray(0, "a") + _spray(3 * 86400, "b"))
     assert run_rule(db, "detect_password_spray") == 2
+
+
+def test_spray_campaign_grows_across_uploads(db, load):
+    load("ssh", _spray(0, "a"))
+    assert run_rule(db, "detect_password_spray") == 1
+    load("ssh", _spray(7200, "b"))
+    assert db.execute("SELECT detect_password_spray(%s) AS n", (at(7200),)).fetchone()["n"] == 0
+    [alert] = alerts_for(db, "password_spray")
+    assert alert["details"]["sprays"] == 2 and alert["event_count"] == 12
 
 
 def test_many_tries_against_one_user_is_not_a_spray(db, load):

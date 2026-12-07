@@ -13,7 +13,7 @@ The demo data is synthetic. To check that LogHound works on the real world, I ra
 | Attacking IPs | 1,010 |
 | Distinct usernames tried | 1,751 |
 | Brute-force campaigns detected | 306, from 186 IPs |
-| Password sprays detected | 195, from 83 IPs (63 of which also brute-forced) |
+| Password-spray campaigns detected | 136, from 83 IPs (63 of which also brute-forced) |
 | Successful logins after an attack | **0**: no attacker got in |
 | Alerts on the 9 real users of the server | **0** false positives |
 
@@ -69,6 +69,12 @@ Attackers don't pause for minutes; they come back session after session for days
 
 **Result: 571 → 306 alerts (−46%), and the worst IP went from 31 alerts to 11.** Each alert now says how many bursts it covers. My first implementation took 9.4 s on this data (a correlated subquery per campaign). Rewriting it as one hash join brought it to 0.58 s.
 
+The password-spray rule had the same problem (one IP ran 31 separate sprays over four weeks: 31 alerts), so it got the same two-level grouping: **195 → 136 spray alerts (−30%)**, and that IP went from 31 alerts to 6.
+
+**Across both rules: 766 → 442 alerts (−42%).** The noisiest attacker before, `103.99.0.122`, went from 37 alerts to 12. The IPs with the most alerts now are three `5.188.10.x` addresses (17-21 each), which is what's left to solve:
+
+What's left is a judgment call, not a bug: three sprayers in the same network (`5.188.10.156`, `.180`, `.182`) return every 25-40 hours, just outside the 24-hour campaign window, so each still gets ~10 alerts. Widening the window to 48 h would merge them, but it would also merge unrelated attacks days apart. Grouping by network (`/24`) instead of single IP is the better next step.
+
 ## Threat intel: what AbuseIPDB says about these attackers today
 
 I checked all **206 IPs that raised an alert** against [AbuseIPDB](https://www.abuseipdb.com) in December 2026, about nine years after the attacks. It took 206 of the day's 900 lookups and ~90 seconds; the results are cached for 24 h.
@@ -91,7 +97,7 @@ The breadth of the attack is global, but its volume is not: Chinese IPs (mostly 
 
 ## Still open
 
-- **Password sprays aren't grouped yet:** 195 alerts from 83 IPs. The same campaign approach would apply.
+- **Attackers that rotate through a network** (`5.188.10.x`) are still tracked per IP. Grouping campaigns by `/24` subnet would merge them.
 - **Location-based rules can't fire here:** impossible travel needs coordinates, and the 182 successful logins came from IPs without alerts, so they weren't enriched. A real GeoIP database (MaxMind GeoLite2) would cover every IP.
 - **Lookups run one at a time** (~0.45 s each). A batch of 100 takes ~45 s; running a few in parallel would cut that.
 
