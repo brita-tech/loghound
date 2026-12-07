@@ -8,8 +8,17 @@
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
--- T1110.001 SSH brute force: "gaps and islands" sessionization.
--- A new burst starts whenever the gap since the IP's previous failure > 60s.
+-- T1110.001 SSH brute force: "gaps and islands", applied TWICE.
+--
+--   1. events -> bursts:    a new burst starts after a 60s pause in failures;
+--                           a burst of 10+ failures is brute force.
+--   2. bursts -> campaigns: an IP's bursts belong to one campaign while it
+--                           keeps coming back within 24 hours.
+-- One alert per CAMPAIGN, not per burst. On the real Loghub data, per-burst
+-- alerting raised 571 alerts for 186 IPs (31 for a single IP) - an analyst
+-- would drown. Simply widening the burst gap didn't help (still 31 at a
+-- 1-hour gap): attackers return session after session over days.
+-- Incremental runs look back 7 days so ongoing campaigns keep their key.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION detect_ssh_brute_force(p_since timestamptz DEFAULT '-infinity')
 RETURNS int LANGUAGE plpgsql AS $$
@@ -23,22 +32,54 @@ BEGIN
                     THEN 0 ELSE 1 END AS starts_burst
         FROM events
         WHERE event_type IN ('auth_failure', 'invalid_user')
-          AND event_time >= p_since
+          AND event_time >= p_since - interval '7 days'
         WINDOW w AS (PARTITION BY src_ip ORDER BY event_time)
     ), numbered AS (
         SELECT *, SUM(starts_burst) OVER (PARTITION BY src_ip ORDER BY event_time
                                           ROWS UNBOUNDED PRECEDING) AS burst_id
         FROM failures
-    ), bursts AS (
-        SELECT src_ip,
-               min(event_time)          AS first_seen,
-               max(event_time)          AS last_seen,
-               count(*)                 AS attempts,
-               count(DISTINCT username) AS distinct_users,
-               (array_agg(DISTINCT username))[1:10] AS sample_users
+    ), bursts AS (                                   -- level 1: bursts
+        SELECT src_ip, burst_id,
+               min(event_time) AS first_seen,
+               max(event_time) AS last_seen,
+               count(*)        AS attempts
         FROM numbered
         GROUP BY src_ip, burst_id
         HAVING count(*) >= 10
+    ), burst_gaps AS (                               -- level 2: bursts -> campaigns
+        SELECT *,
+               CASE WHEN first_seen - LAG(last_seen) OVER w <= interval '24 hours'
+                    THEN 0 ELSE 1 END AS starts_campaign
+        FROM bursts
+        WINDOW w AS (PARTITION BY src_ip ORDER BY first_seen)
+    ), campaign_bursts AS (
+        SELECT *, SUM(starts_campaign) OVER (PARTITION BY src_ip ORDER BY first_seen
+                                             ROWS UNBOUNDED PRECEDING) AS campaign_id
+        FROM burst_gaps
+    ), campaigns AS (
+        SELECT cb.src_ip, cb.campaign_id,
+               min(cb.first_seen) AS first_seen,
+               max(cb.last_seen)  AS last_seen,
+               count(*)           AS bursts,
+               sum(cb.attempts)   AS attempts,
+               max(cb.attempts / GREATEST(extract(epoch FROM cb.last_seen - cb.first_seen) / 60, 1))
+                                  AS peak_per_minute
+        FROM campaign_bursts cb
+        GROUP BY cb.src_ip, cb.campaign_id
+        HAVING max(cb.last_seen) >= p_since           -- only campaigns touched by new data
+    ), campaign_users AS (
+        -- one hash join of failures -> their burst -> its campaign. (A first version
+        -- used a correlated subquery per campaign and took 9.4 s on the real data.)
+        SELECT cb.src_ip, cb.campaign_id,
+               count(DISTINCT n.username)             AS distinct_users,
+               (array_agg(DISTINCT n.username))[1:10] AS sample_users
+        FROM campaign_bursts cb
+        JOIN numbered n ON n.src_ip = cb.src_ip AND n.burst_id = cb.burst_id
+        GROUP BY cb.src_ip, cb.campaign_id
+    ), with_users AS (
+        SELECT c.*, u.distinct_users, u.sample_users
+        FROM campaigns c
+        JOIN campaign_users u USING (src_ip, campaign_id)
     ), upserted AS (
         INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
         SELECT v_rule,
@@ -46,11 +87,11 @@ BEGIN
                src_ip, first_seen, last_seen, attempts,
                jsonb_build_object(
                    'attempts', attempts,
+                   'bursts', bursts,
                    'distinct_users', distinct_users,
                    'sample_users', to_jsonb(sample_users),
-                   'attempts_per_minute',
-                       round((attempts / GREATEST(extract(epoch FROM last_seen - first_seen) / 60, 1))::numeric, 1))
-        FROM bursts
+                   'peak_attempts_per_minute', round(peak_per_minute::numeric, 1))
+        FROM with_users
         ON CONFLICT (dedupe_key) DO UPDATE
             SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
             WHERE EXCLUDED.event_count > alerts.event_count

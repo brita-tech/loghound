@@ -105,7 +105,7 @@ INSERT INTO ip_geo (network, country_code, city, latitude, longitude) VALUES
 
 INSERT INTO detection_rules (slug, name, description, severity, mitre_technique, function_name) VALUES
     ('ssh_brute_force', 'SSH brute force',
-     'A burst of 10+ failed SSH logins from one IP with less than 60 seconds between attempts.',
+     'Bursts of 10+ failed SSH logins from one IP (under 60 seconds apart), grouped into one alert per campaign while the attacker keeps returning within 24 hours.',
      'high', 'T1110.001', 'detect_ssh_brute_force'),
     ('password_spray', 'Password spraying',
      'One IP failed to log in as 5+ different usernames, with few tries each, in one continuous burst (no pause over 5 minutes).',

@@ -38,6 +38,33 @@ def test_slow_attempts_split_into_separate_bursts(db, load):
     assert run_rule(db, "detect_ssh_brute_force") == 0
 
 
+def _burst(start_s, n=12, ip="203.0.113.5"):
+    return [ssh(at(start_s + i * 5), f"Failed password for root from {ip} port 1 ssh2") for i in range(n)]
+
+
+def test_returning_attacker_is_one_campaign_alert(db, load):
+    # 3 bursts, hours apart: the same attacker coming back -> 1 alert, not 3
+    load("ssh", _burst(0) + _burst(2 * 3600) + _burst(9 * 3600))
+    assert run_rule(db, "detect_ssh_brute_force") == 1
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["details"]["bursts"] == 3 and alert["event_count"] == 36
+
+
+def test_attacker_gone_for_days_starts_a_new_campaign(db, load):
+    load("ssh", _burst(0) + _burst(3 * 86400))
+    assert run_rule(db, "detect_ssh_brute_force") == 2
+
+
+def test_campaign_grows_when_attacker_returns_in_a_later_upload(db, load):
+    load("ssh", _burst(0))
+    assert run_rule(db, "detect_ssh_brute_force") == 1
+    load("ssh", _burst(3600))   # second upload, 1 hour later
+    # incremental run (only the new data's window): extends the alert, no new one
+    assert db.execute("SELECT detect_ssh_brute_force(%s) AS n", (at(3600),)).fetchone()["n"] == 0
+    [alert] = alerts_for(db, "ssh_brute_force")
+    assert alert["details"]["bursts"] == 2 and alert["event_count"] == 24
+
+
 def test_detection_is_idempotent(db, load):
     load("ssh", [ssh(at(i * 5), "Failed password for root from 203.0.113.5 port 1 ssh2") for i in range(12)])
     assert run_rule(db, "detect_ssh_brute_force") == 1
