@@ -64,6 +64,24 @@ def test_password_spray(db, load):
     assert run_rule(db, "detect_password_spray") >= 1
 
 
+def test_long_slow_spray_is_one_alert_not_several(db, load):
+    # 21 usernames, 70 seconds apart = a ~24 minute spray. Fixed 10-minute
+    # buckets used to split this into 3 alerts; gaps-and-islands keeps it whole.
+    users = [f"user{i}" for i in range(21)]
+    load("ssh", [ssh(at(i * 70), f"Failed password for invalid user {u} from 203.0.113.7 port 1 ssh2")
+                 for i, u in enumerate(users)])
+    assert run_rule(db, "detect_password_spray") == 1
+    [alert] = alerts_for(db, "password_spray")
+    assert alert["event_count"] == 21 and alert["details"]["distinct_users"] == 21
+
+
+def test_spray_pause_longer_than_gap_starts_new_alert(db, load):
+    first = [ssh(at(i * 60), f"Failed password for invalid user a{i} from 203.0.113.7 port 1 ssh2") for i in range(6)]
+    second = [ssh(at(3600 + i * 60), f"Failed password for invalid user b{i} from 203.0.113.7 port 1 ssh2") for i in range(6)]
+    load("ssh", first + second)
+    assert run_rule(db, "detect_password_spray") == 2
+
+
 def test_many_tries_against_one_user_is_not_a_spray(db, load):
     load("ssh", [ssh(at(i * 70), "Failed password for root from 203.0.113.7 port 1 ssh2") for i in range(8)])
     assert run_rule(db, "detect_password_spray") == 0
