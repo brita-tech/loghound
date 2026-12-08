@@ -11,6 +11,9 @@
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Git Bash on Windows rewrites /tmp/... arguments into Windows paths; the
+# container paths below must reach docker untouched
+export MSYS_NO_PATHCONV=1
 
 # the server IP comes from HONEYPOT_HOST, or from .env
 if [ -z "${HONEYPOT_HOST:-}" ] && [ -f .env ]; then
@@ -37,7 +40,7 @@ pull() {
         echo "downloading $f"
         remote "sudo cat $dir/$f" > "$DIR/$f.part" && mv "$DIR/$f.part" "$DIR/$f"
     fi
-    MSYS_NO_PATHCONV=1 docker compose cp "$DIR/$f" "api:/tmp/$f" >/dev/null
+    docker compose cp "$DIR/$f" "api:/tmp/$f" >/dev/null
     docker compose exec -T api python -m scripts.load_file "/tmp/$f" --type "$type" --skip-loaded
 }
 
