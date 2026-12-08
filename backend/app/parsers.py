@@ -22,7 +22,7 @@ MAX_FIELD_LEN = 2048  # protect the DB from absurdly long attacker-controlled fi
 @dataclass(frozen=True, slots=True)
 class ParsedEvent:
     event_time: datetime
-    event_type: str  # auth_success | auth_failure | invalid_user | http_request
+    event_type: str  # auth_* | invalid_user | http_request | honeypot types (see _COWRIE_TYPES)
     src_ip: str
     raw: str
     username: str | None = None
@@ -148,6 +148,11 @@ _COWRIE_TYPES = {
     "cowrie.command.failed": "shell_command",     # unknown command: still what the bot typed
     "cowrie.session.file_download": "file_download",
     "cowrie.session.file_download.failed": "file_download",
+    # most bots only connect (port scanners) - without these they'd be invisible
+    "cowrie.session.connect": "connection",
+    "cowrie.client.version": "ssh_client",        # the bot's SSH software, e.g. SSH-2.0-Go
+    # skipped on purpose: session.closed and client.kex add a line per
+    # connection but no new information about the attacker
 }
 
 
@@ -181,6 +186,8 @@ def parse_cowrie_line(line: str) -> ParsedEvent | None:
         command = None
     username = rec.get("username") if event_type in ("auth_failure", "honeypot_login") else None
     password = rec.get("password") if event_type in ("auth_failure", "honeypot_login") else None
+    # the SSH client banner plays the same role a browser's User-Agent does on the web
+    client = rec.get("version") if event_type == "ssh_client" else None
     return ParsedEvent(
         event_time=when,
         event_type=event_type,
@@ -188,6 +195,7 @@ def parse_cowrie_line(line: str) -> ParsedEvent | None:
         username=_clip(str(username)) if username is not None else None,
         password=_clip(str(password)) if password is not None else None,
         command=_clip(str(command)) if command is not None else None,
+        user_agent=_clip(str(client)) if client is not None else None,
         raw=_clip(line),
     )
 

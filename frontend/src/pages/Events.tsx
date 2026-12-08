@@ -104,7 +104,7 @@ export default function Events() {
                     <td className="nowrap">{EVENT_LABEL[e.event_type]}</td>
                     <td><IpLink ip={e.src_ip} /></td>
                     <td className="mono">{e.username ?? ''}</td>
-                    <td className="mono truncate">{e.http_method ? `${e.http_method} ${e.http_path}` : e.command ?? (e.password != null ? `password: ${e.password}` : '')}</td>
+                    <td className="mono truncate">{e.http_method ? `${e.http_method} ${e.http_path}` : e.command ?? (e.password != null ? `password: ${e.password}` : e.event_type === 'ssh_client' ? e.user_agent ?? '' : '')}</td>
                     <td className="num">{e.http_status ?? ''}</td>
                   </tr>
                 ))}

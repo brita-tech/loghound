@@ -139,10 +139,19 @@ def test_cowrie_commands_and_downloads():
     assert (dl.event_type, dl.command) == ("file_download", "http://x.test/a.sh")
 
 
+def test_cowrie_connections_and_client_banner():
+    from app.parsers import parse_cowrie_line
+    conn = parse_cowrie_line(_cowrie(eventid="cowrie.session.connect", src_port=51234, dst_port=2222))
+    ver = parse_cowrie_line(_cowrie(eventid="cowrie.client.version", version="SSH-2.0-Go"))
+    assert (conn.event_type, conn.src_ip, conn.username) == ("connection", "45.95.168.12", None)
+    assert (ver.event_type, ver.user_agent) == ("ssh_client", "SSH-2.0-Go")
+
+
 @pytest.mark.parametrize("line", [
     "not json",
     "[1, 2, 3]",
-    _cowrie(eventid="cowrie.session.connect"),                   # not an event we store
+    _cowrie(eventid="cowrie.session.closed"),                    # not an event we store
+    _cowrie(eventid="cowrie.client.kex"),                        # nor this
     _cowrie(eventid="cowrie.login.failed", src_ip="999.1.1.1"),  # bad IP
     _cowrie(eventid="cowrie.login.failed", timestamp="yesterday"),
 ])

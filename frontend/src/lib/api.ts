@@ -84,6 +84,7 @@ export interface EventRow {
   http_method: string | null
   http_path: string | null
   http_status: number | null
+  user_agent?: string | null   // web: browser User-Agent; honeypot ssh_client: SSH banner
   raw: string
   command?: string | null
   password?: string | null

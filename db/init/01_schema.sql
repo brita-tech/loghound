@@ -49,7 +49,9 @@ CREATE TABLE events (
     event_type  TEXT        NOT NULL CHECK (event_type IN
                     ('auth_success', 'auth_failure', 'invalid_user', 'http_request',
                      -- honeypot only: a bot 'got in' to the FAKE shell, what it typed, what it fetched
-                     'honeypot_login', 'shell_command', 'file_download')),
+                     'honeypot_login', 'shell_command', 'file_download',
+                     -- honeypot only: a bare TCP connection, and the SSH client banner (in user_agent)
+                     'connection', 'ssh_client')),
     src_ip      INET        NOT NULL,
     username    TEXT,
     http_method TEXT,
