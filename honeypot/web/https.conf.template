@@ -1,0 +1,18 @@
+# HTTPS for the decoy site. setup.sh https replaces __DOMAIN__ and installs this
+# as conf.d/https.conf once Let's Encrypt has issued the certificate.
+#
+# Why bother on a honeypot: every certificate is published in Certificate
+# Transparency logs, and scanners watch those logs - a new HTTPS name gets
+# probed within minutes. Port 443 is also the first port many scanners try.
+server {
+    listen 443 ssl default_server;
+    http2 on;
+    server_name __DOMAIN__;
+
+    ssl_certificate     /etc/letsencrypt/live/__DOMAIN__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__DOMAIN__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:1m;
+
+    include /etc/nginx/conf.d/site.inc;
+}

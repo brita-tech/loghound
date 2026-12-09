@@ -7,6 +7,7 @@
 #   phase 2:  sudo bash setup.sh honeypot  - real SSH ONLY on $ADMIN_PORT, Cowrie takes ports 22 + 23
 #   re-run:   sudo bash setup.sh cowrie    - restart Cowrie after changing honeypot/cowrie/ (copy it to /tmp/honeycowrie first)
 #   optional: sudo bash setup.sh web       - static decoy website + bait pages on port 80 (copy honeypot/web to /tmp/honeyweb first)
+#   optional: sudo bash setup.sh https <domain> - free Let's Encrypt certificate + HTTPS on 443 (after web)
 #
 # Two phases so a mistake (e.g. a cloud firewall that blocks $ADMIN_PORT) can't
 # lock you out: port 22 keeps working until you've proven $ADMIN_PORT works.
@@ -116,20 +117,24 @@ web() {
     # Safe to re-run after changing the pages.
     local src=/tmp/honeyweb site=/opt/honeyweb
     log "Installing the decoy website (static nginx) on port 80"
-    install -d -m 755 "$site/conf"
+    install -d -m 755 "$site/conf" "$site/acme" /etc/letsencrypt
     rm -rf "$site/html" && cp -r "$src/site" "$site/html" && chmod -R a+rX,go-w "$site/html"
+    # conf.d = nginx.conf + the shared site; https.conf (if setup.sh https ran) is kept
     install -m 644 "$src/nginx.conf" "$site/conf/default.conf"
+    install -m 644 "$src/site.inc" "$src/https.conf.template" "$site/conf/"
     # nginx workers run as uid 101 inside the official image; let them write logs
     install -d -m 755 -o 101 -g 101 /var/log/honeyweb
 
     ufw allow 80/tcp
     docker rm -f honeyweb 2>/dev/null || true
     docker run -d --name honeyweb --restart unless-stopped \
-        -p 80:80 \
+        -p 80:80 -p 443:443 \
         --memory 128m --cpus 0.5 \
         --read-only --tmpfs /var/cache/nginx --tmpfs /var/run \
         -v "$site/html:/usr/share/nginx/html:ro" \
-        -v "$site/conf/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+        -v "$site/conf:/etc/nginx/conf.d:ro" \
+        -v "$site/acme:/var/www/acme:ro" \
+        -v /etc/letsencrypt:/etc/letsencrypt:ro \
         -v /var/log/honeyweb:/var/log/honeyweb \
         nginx:alpine
     sleep 3
@@ -137,10 +142,33 @@ web() {
     log "Decoy website is live. Logs: /var/log/honeyweb/access-YYYY-MM-DD.log"
 }
 
+https() {
+    # sudo bash setup.sh https <domain>  - after `web`, once <domain> points here
+    # and the cloud firewall allows 443. Free Let's Encrypt certificate, renewed
+    # automatically by certbot's systemd timer (which reloads nginx).
+    local domain="${2:?usage: sudo bash setup.sh https <domain>}" site=/opt/honeyweb
+    log "Getting a Let's Encrypt certificate for $domain"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get install -y certbot
+    # no email: nothing personal attached to a honeypot's certificate
+    certbot certonly --webroot -w "$site/acme" -d "$domain" \
+        --non-interactive --agree-tos --register-unsafely-without-email \
+        --deploy-hook "docker exec honeyweb nginx -s reload"
+
+    log "Turning on HTTPS"
+    sed "s/__DOMAIN__/$domain/g" "$site/conf/https.conf.template" > "$site/conf/https.conf"
+    ufw allow 443/tcp
+    docker exec honeyweb nginx -t
+    docker exec honeyweb nginx -s reload
+    systemctl list-timers certbot.timer --no-pager | head -2
+    log "HTTPS is live: https://$domain/"
+}
+
 case "${1:-}" in
     prepare)  prepare ;;
     honeypot) honeypot ;;
     cowrie)   cowrie ;;
     web)      web ;;
-    *) echo "usage: sudo bash $0 prepare|honeypot|cowrie|web" >&2; exit 2 ;;
+    https)    https "$@" ;;
+    *) echo "usage: sudo bash $0 prepare|honeypot|cowrie|web|https <domain>" >&2; exit 2 ;;
 esac
