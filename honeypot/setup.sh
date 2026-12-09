@@ -6,7 +6,7 @@
 #   (verify you can log in on $ADMIN_PORT from your own machine!)
 #   phase 2:  sudo bash setup.sh honeypot  - real SSH ONLY on $ADMIN_PORT, Cowrie takes ports 22 + 23
 #   re-run:   sudo bash setup.sh cowrie    - restart Cowrie after changing honeypot/cowrie/ (copy it to /tmp/honeycowrie first)
-#   optional: sudo bash setup.sh web       - static decoy website on port 80 (copy honeypot/web to /tmp/honeyweb first)
+#   optional: sudo bash setup.sh web       - static decoy website + bait pages on port 80 (copy honeypot/web to /tmp/honeyweb first)
 #
 # Two phases so a mistake (e.g. a cloud firewall that blocks $ADMIN_PORT) can't
 # lock you out: port 22 keeps working until you've proven $ADMIN_PORT works.
@@ -112,11 +112,12 @@ cowrie() {
 }
 
 web() {
-    # needs honeypot/web/{index.html,nginx.conf} copied to /tmp/honeyweb first
+    # needs honeypot/web (site/ + nginx.conf) copied to /tmp/honeyweb first.
+    # Safe to re-run after changing the pages.
     local src=/tmp/honeyweb site=/opt/honeyweb
     log "Installing the decoy website (static nginx) on port 80"
-    install -d -m 755 "$site/html" "$site/conf"
-    install -m 644 "$src/index.html" "$site/html/index.html"
+    install -d -m 755 "$site/conf"
+    rm -rf "$site/html" && cp -r "$src/site" "$site/html" && chmod -R a+rX,go-w "$site/html"
     install -m 644 "$src/nginx.conf" "$site/conf/default.conf"
     # nginx workers run as uid 101 inside the official image; let them write logs
     install -d -m 755 -o 101 -g 101 /var/log/honeyweb
