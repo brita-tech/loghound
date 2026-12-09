@@ -49,6 +49,7 @@ export const EVENT_LABEL: Record<string, string> = {
   invalid_user: 'Invalid user', http_request: 'HTTP request',
   honeypot_login: 'Honeypot login', shell_command: 'Command typed', file_download: 'File download',
   connection: 'Honeypot connection', ssh_client: 'SSH client',
+  file_write: 'File written', file_upload: 'File upload',
 }
 
 /** MITRE ATT&CK technique id -> URL, e.g. T1110.001 -> .../T1110/001/ */

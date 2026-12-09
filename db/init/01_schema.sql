@@ -51,7 +51,10 @@ CREATE TABLE events (
                      -- honeypot only: a bot 'got in' to the FAKE shell, what it typed, what it fetched
                      'honeypot_login', 'shell_command', 'file_download',
                      -- honeypot only: a bare TCP connection, and the SSH client banner (in user_agent)
-                     'connection', 'ssh_client')),
+                     'connection', 'ssh_client',
+                     -- honeypot only: a file the bot wrote in the fake shell (not a download),
+                     -- and a file it pushed in over SCP/SFTP
+                     'file_write', 'file_upload')),
     src_ip      INET        NOT NULL,
     username    TEXT,
     http_method TEXT,

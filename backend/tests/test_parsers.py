@@ -139,6 +139,23 @@ def test_cowrie_commands_and_downloads():
     assert (dl.event_type, dl.command) == ("file_download", "http://x.test/a.sh")
 
 
+def test_cowrie_file_download_without_url_is_a_file_write():
+    # Cowrie logs "printf ... > filter" under cowrie.session.file_download too -
+    # nothing came from the network, so it must not look like a download
+    from app.parsers import parse_cowrie_line
+    ev = parse_cowrie_line(_cowrie(eventid="cowrie.session.file_download", destfile="/root/filter",
+                                   outfile="var/lib/cowrie/downloads/af77", shasum="af77",
+                                   message="Saved redir contents with SHA-256 af77"))
+    assert (ev.event_type, ev.command) == ("file_write", "/root/filter")
+
+
+def test_cowrie_scp_upload():
+    from app.parsers import parse_cowrie_line
+    ev = parse_cowrie_line(_cowrie(eventid="cowrie.session.file_upload", filename="kinsing",
+                                   outfile="var/lib/cowrie/downloads/9f3c", shasum="9f3c"))
+    assert (ev.event_type, ev.command) == ("file_upload", "kinsing")
+
+
 def test_cowrie_connections_and_client_banner():
     from app.parsers import parse_cowrie_line
     conn = parse_cowrie_line(_cowrie(eventid="cowrie.session.connect", src_port=51234, dst_port=2222))

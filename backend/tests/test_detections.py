@@ -333,6 +333,30 @@ def test_recon_commands_alone_are_not_malware(db, load):
     assert run_rule(db, "detect_malware_download") == 0
 
 
+def test_script_written_in_the_shell_is_not_malware(db, load):
+    # the real pattern from the honeypot: bots test whether they can create and
+    # run a script (honeypot detection). Cowrie logs the redirect as a
+    # file_download event with no URL - that must not raise a T1105 alert.
+    load("honeypot", [
+        _cowrie_line(at(0), eventid="cowrie.command.input",
+                     input='printf "#!/bin/bash\\necho \\"xxxxxx\\"\\n" > filter && chmod +x filter && ./filter'),
+        _cowrie_line(at(1), eventid="cowrie.session.file_download", destfile="/root/filter",
+                     outfile="var/lib/cowrie/downloads/af77", shasum="af77",
+                     message="Saved redir contents with SHA-256 af77"),
+    ])
+    assert run_rule(db, "detect_malware_download") == 0
+
+
+def test_scp_upload_is_malware_delivery(db, load):
+    load("honeypot", [
+        _cowrie_line(at(0), eventid="cowrie.session.file_upload", filename="kinsing",
+                     outfile="var/lib/cowrie/downloads/9f3c", shasum="9f3c"),
+    ])
+    assert run_rule(db, "detect_malware_download") == 1
+    [alert] = alerts_for(db, "malware_download")
+    assert (alert["details"]["files_fetched"], alert["details"]["uploads"]) == (1, ["kinsing"])
+
+
 def test_honeypot_logins_never_count_as_real_compromise(db, load):
     # bots "succeed" on the honeypot all the time - that must not raise the critical alert
     lines = [_cowrie_line(at(i * 3), eventid="cowrie.login.failed", username="root", password=str(i))

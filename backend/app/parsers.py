@@ -146,8 +146,12 @@ _COWRIE_TYPES = {
     "cowrie.login.success": "honeypot_login",     # into the FAKE shell - not a real compromise
     "cowrie.command.input": "shell_command",
     "cowrie.command.failed": "shell_command",     # unknown command: still what the bot typed
+    # file_download is refined in parse_cowrie_line: Cowrie uses this ONE eventid
+    # both for real fetches (wget/curl/tftp - has a "url") and for files a bot
+    # merely wrote in the fake shell ("printf ... > x" - no url, has "destfile")
     "cowrie.session.file_download": "file_download",
     "cowrie.session.file_download.failed": "file_download",
+    "cowrie.session.file_upload": "file_upload",   # pushed in over SCP/SFTP
     # most bots only connect (port scanners) - without these they'd be invisible
     "cowrie.session.connect": "connection",
     "cowrie.client.version": "ssh_client",        # the bot's SSH software, e.g. SSH-2.0-Go
@@ -178,10 +182,19 @@ def parse_cowrie_line(line: str) -> ParsedEvent | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
 
+    if event_type == "file_download" and not rec.get("url"):
+        # no URL = nothing came from the network: the bot wrote a file in the
+        # fake shell (Cowrie keeps a copy). Evidence, but not a download.
+        event_type = "file_write"
+
     if event_type == "shell_command":
         command = rec.get("input")
     elif event_type == "file_download":
         command = rec.get("url")
+    elif event_type == "file_write":
+        command = rec.get("destfile") or rec.get("outfile")
+    elif event_type == "file_upload":
+        command = rec.get("filename") or rec.get("outfile")
     else:
         command = None
     username = rec.get("username") if event_type in ("auth_failure", "honeypot_login") else None

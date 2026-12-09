@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/events", tags=["events"])
 
 EventType = Literal["auth_success", "auth_failure", "invalid_user", "http_request",
                     "honeypot_login", "shell_command", "file_download",
-                    "connection", "ssh_client"]
+                    "connection", "ssh_client", "file_write", "file_upload"]
 EXPORT_MAX_ROWS = 500_000
 EXPORT_COLUMNS = ["id", "event_time", "event_type", "src_ip", "username",
                   "http_method", "http_path", "http_status", "bytes_sent", "user_agent"]
