@@ -4,7 +4,8 @@
 #
 #   phase 1:  sudo bash setup.sh prepare   - updates, firewall, real SSH ALSO on $ADMIN_PORT
 #   (verify you can log in on $ADMIN_PORT from your own machine!)
-#   phase 2:  sudo bash setup.sh honeypot  - real SSH ONLY on $ADMIN_PORT, Cowrie takes port 22
+#   phase 2:  sudo bash setup.sh honeypot  - real SSH ONLY on $ADMIN_PORT, Cowrie takes ports 22 + 23
+#   re-run:   sudo bash setup.sh cowrie    - restart Cowrie after changing honeypot/cowrie/ (copy it to /tmp/honeycowrie first)
 #   optional: sudo bash setup.sh web       - static decoy website on port 80 (copy honeypot/web to /tmp/honeyweb first)
 #
 # Two phases so a mistake (e.g. a cloud firewall that blocks $ADMIN_PORT) can't
@@ -71,15 +72,37 @@ honeypot() {
         exit 1
     fi
 
-    log "Starting Cowrie (fake SSH server) on port 22"
+    cowrie
+}
+
+cowrie() {
+    # (re)start Cowrie with honeypot/cowrie/ settings - safe to re-run after
+    # changing them. Needs honeypot/cowrie copied to /tmp/honeycowrie first.
+    local src=/tmp/honeycowrie conf=/opt/cowrie
+    log "Installing Cowrie settings (persona, Telnet)"
+    install -d -m 755 "$conf"
+    install -m 644 "$src/cowrie.env" "$src/build_fs.py" "$conf/"
+    rm -rf "$conf/honeyfs" && cp -r "$src/honeyfs" "$conf/honeyfs" && chmod -R a+rX "$conf/honeyfs"
+
+    ufw allow 23/tcp    # Telnet (also needs an inbound rule in the cloud firewall)
+
     docker pull "$COWRIE_IMAGE"
+    log "Building the fake file system (Cowrie's built-in one + honeyfs/)"
+    # a throwaway container of the same image, so the base matches this Cowrie version
+    docker run --rm --user 0 --entrypoint /cowrie/cowrie-env/bin/python3 \
+        -v "$conf:/conf" "$COWRIE_IMAGE" /conf/build_fs.py /conf/honeyfs /conf/fs.pickle
+    chmod 644 "$conf/fs.pickle"
+
+    log "Starting Cowrie: fake SSH on port 22, fake Telnet on port 23"
     docker rm -f cowrie 2>/dev/null || true
-    # - port 22 on the host -> Cowrie's 2222 inside the container
+    # - host 22 -> Cowrie SSH 2222, host 23 -> Cowrie Telnet 2223
     # - logs/downloads live in a named volume so they survive container upgrades
     # - capped memory/CPU so a flood of bots can't take the whole VM down
     docker run -d --name cowrie --restart unless-stopped \
-        -p 22:2222 \
+        -p 22:2222 -p 23:2223 \
         --memory 512m --cpus 1 \
+        --env-file "$conf/cowrie.env" \
+        -v "$conf/fs.pickle:/cowrie/fs.pickle:ro" \
         -v cowrie-var:/cowrie/cowrie-git/var \
         "$COWRIE_IMAGE"
 
@@ -116,6 +139,7 @@ web() {
 case "${1:-}" in
     prepare)  prepare ;;
     honeypot) honeypot ;;
+    cowrie)   cowrie ;;
     web)      web ;;
-    *) echo "usage: sudo bash $0 prepare|honeypot|web" >&2; exit 2 ;;
+    *) echo "usage: sudo bash $0 prepare|honeypot|cowrie|web" >&2; exit 2 ;;
 esac

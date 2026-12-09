@@ -170,6 +170,8 @@ def test_cowrie_connections_and_client_banner():
     _cowrie(eventid="cowrie.session.closed"),                    # not an event we store
     _cowrie(eventid="cowrie.client.kex"),                        # nor this
     _cowrie(eventid="cowrie.login.failed", src_ip="999.1.1.1"),  # bad IP
+    _cowrie(eventid="cowrie.session.connect", src_ip="172.17.0.1"),  # operator testing from the VM
+    _cowrie(eventid="cowrie.session.connect", src_ip="127.0.0.1"),
     _cowrie(eventid="cowrie.login.failed", timestamp="yesterday"),
 ])
 def test_cowrie_lines_that_are_skipped(line):

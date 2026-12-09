@@ -175,6 +175,10 @@ def parse_cowrie_line(line: str) -> ParsedEvent | None:
     ts = rec.get("timestamp")
     if event_type is None or ip is None or not isinstance(ts, str):
         return None
+    # the honeypot faces the internet: a private/loopback source is the operator
+    # testing from the VM itself (Docker bridge 172.17.0.1), never an attacker
+    if not ipaddress.ip_address(ip).is_global:
+        return None
     try:
         when = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
