@@ -75,3 +75,12 @@ export function fmtLocation(city: string | null | undefined, countryCode: string
   }
   return city ?? null
 }
+
+/** 0.4 -> "0.4 s", 75 -> "1 min 15 s", 4000 -> "1 h 6 min" */
+export function fmtSeconds(seconds: number): string {
+  if (seconds < 10) return `${seconds.toFixed(1)} s`
+  if (seconds < 60) return `${Math.round(seconds)} s`
+  const m = Math.floor(seconds / 60)
+  if (m < 60) return `${m} min ${Math.round(seconds % 60)} s`
+  return `${Math.floor(m / 60)} h ${m % 60} min`
+}

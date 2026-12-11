@@ -553,12 +553,13 @@ BEGIN
         WHERE e.event_time >= p_since
           AND e.event_type IN ('file_download', 'file_upload', 'file_write')
     ), hits AS (
-        SELECT f.src_ip, f.event_time, f.event_type, f.command, f.sha256, s.kind, s.file_type
+        SELECT f.src_ip, f.event_time, f.event_type, f.command, f.sha256, s.kind, s.file_type,
+               s.vt_label, s.vt_malicious, s.vt_total
         FROM files f
         LEFT JOIN malware_samples s ON s.sha256 = f.sha256
         WHERE f.event_type <> 'file_write' OR s.kind = 'executable'
         UNION ALL
-        SELECT src_ip, event_time, event_type, command, NULL, NULL, NULL
+        SELECT src_ip, event_time, event_type, command, NULL, NULL, NULL, NULL, NULL, NULL
         FROM events
         WHERE event_time >= p_since
           AND event_type = 'shell_command'
@@ -575,8 +576,11 @@ BEGIN
                (array_agg(DISTINCT command) FILTER (WHERE event_type = 'file_download'))[1:10] AS urls,
                (array_agg(DISTINCT command) FILTER (WHERE event_type = 'file_upload'))[1:10] AS uploads,
                (array_agg(DISTINCT left(command, 300)) FILTER (WHERE event_type = 'shell_command'))[1:10] AS commands,
-               (array_agg(DISTINCT sha256 || '  ' || left(file_type, 60))
-                    FILTER (WHERE file_type IS NOT NULL))[1:10] AS samples
+               (array_agg(DISTINCT sha256 || '  ' || left(file_type, 60)
+                    || COALESCE('  [VirusTotal: ' || vt_malicious || '/' || vt_total || ' engines'
+                                || COALESCE(', ' || vt_label, '') || ']', ''))
+                    FILTER (WHERE file_type IS NOT NULL))[1:10] AS samples,
+               string_agg(DISTINCT vt_label, ', ') AS families   -- from VirusTotal, when known
         FROM hits
         GROUP BY src_ip, day
     ), graded AS (
@@ -585,6 +589,7 @@ BEGIN
                     WHEN captured > 0                           THEN 'medium'
                     ELSE 'low' END AS severity,
                CASE WHEN executables > 0     THEN 'captured ' || executables || ' different executable file(s)'
+                                         || COALESCE(' - VirusTotal: ' || families, '')
                     WHEN fetched_scripts > 0 THEN 'downloaded a script (malware loader)'
                     WHEN captured > 0        THEN 'downloaded files, none executable (likely a download test)'
                     ELSE 'download attempts only - nothing was captured' END AS severity_reason
@@ -600,6 +605,7 @@ BEGIN
                                   'uploads', to_jsonb(COALESCE(uploads, '{}')),
                                   'commands', to_jsonb(COALESCE(commands, '{}')),
                                   'samples', to_jsonb(COALESCE(samples, '{}')),
+                                  'families', families,
                                   'severity_reason', severity_reason)
         FROM graded
         -- re-grade when new evidence arrives, including sample metadata synced later

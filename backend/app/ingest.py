@@ -15,7 +15,7 @@ from .parsers import LineParser
 
 COPY_SQL = """
 COPY events (batch_id, source_id, event_time, event_type, src_ip, username,
-             http_method, http_path, http_status, bytes_sent, user_agent, raw, command, password)
+             http_method, http_path, http_status, bytes_sent, user_agent, raw, command, password, session_id)
 FROM STDIN
 """
 
@@ -53,7 +53,7 @@ def ingest_lines(conn: Connection, *, source_type: str, filename: str, lines: It
             row = (
                 batch_id, source["id"], ev.event_time, ev.event_type, ev.src_ip, ev.username,
                 ev.http_method, ev.http_path, ev.http_status, ev.bytes_sent, ev.user_agent, ev.raw,
-                ev.command, ev.password,
+                ev.command, ev.password, ev.session,
             )
             # "message repeated N times" stands for N real attempts
             for _ in range(ev.repeat):
@@ -92,4 +92,5 @@ def run_detections(conn: Connection, since=None) -> list[dict]:
     else:
         rows = conn.execute("SELECT * FROM run_detections(%s)", (since,)).fetchall()
     conn.execute("SELECT refresh_ip_risk()")
+    conn.execute("SELECT refresh_sessions()")
     return rows

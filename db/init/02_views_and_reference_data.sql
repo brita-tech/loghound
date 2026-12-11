@@ -119,6 +119,55 @@ END $$;
 REVOKE ALL ON FUNCTION refresh_ip_risk() FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
+-- One row per honeypot session (one connection): who, how, how far they got.
+-- Pre-aggregated because the Sessions page lists thousands of them a day and
+-- grouping every honeypot event on each request would get slower every day.
+-- Refreshed at ingest and when sample metadata arrives (the malware flag).
+-- ---------------------------------------------------------------------------
+CREATE MATERIALIZED VIEW mv_sessions AS
+WITH ev AS (
+    SELECT session_id, src_ip, event_time, event_type, username, password, user_agent, raw
+    FROM events
+    WHERE session_id IS NOT NULL
+), malware AS (
+    -- a session "dropped malware" if any file it brought in is an executable
+    SELECT ev.session_id
+    FROM ev
+    JOIN malware_samples m ON m.sha256 = substring(ev.raw FROM '"shasum":\s*"([0-9a-f]{64})"')
+    WHERE ev.event_type IN ('file_download', 'file_upload', 'file_write') AND m.kind = 'executable'
+    GROUP BY ev.session_id
+)
+SELECT ev.session_id,
+       min(ev.src_ip)                                                           AS src_ip,
+       min(ev.event_time)                                                       AS started_at,
+       max(ev.event_time)                                                       AS last_event_at,
+       max(substring(ev.raw FROM '"protocol":\s*"(\w+)"'))
+           FILTER (WHERE ev.event_type = 'connection')                          AS protocol,
+       max(ev.user_agent) FILTER (WHERE ev.event_type = 'ssh_client')           AS client,
+       count(*) FILTER (WHERE ev.event_type = 'auth_failure')                   AS failed_logins,
+       (array_agg(ev.username ORDER BY ev.event_time)
+           FILTER (WHERE ev.event_type = 'honeypot_login'))[1]                  AS login_username,
+       (array_agg(ev.password ORDER BY ev.event_time)
+           FILTER (WHERE ev.event_type = 'honeypot_login'))[1]                  AS login_password,
+       count(*) FILTER (WHERE ev.event_type = 'shell_command')                  AS commands,
+       count(*) FILTER (WHERE ev.event_type IN ('file_download', 'file_upload', 'file_write')) AS files,
+       (mw.session_id IS NOT NULL)                                              AS malware
+FROM ev
+LEFT JOIN malware mw USING (session_id)
+GROUP BY ev.session_id, mw.session_id;
+
+CREATE UNIQUE INDEX idx_mv_sessions_id      ON mv_sessions (session_id);     -- required for CONCURRENTLY
+CREATE INDEX idx_mv_sessions_started        ON mv_sessions (started_at DESC, session_id DESC);
+CREATE INDEX idx_mv_sessions_ip             ON mv_sessions USING gist (src_ip inet_ops);
+
+CREATE FUNCTION refresh_sessions() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    REFRESH MATERIALIZED VIEW CONCURRENTLY mv_sessions;
+END $$;
+REVOKE ALL ON FUNCTION refresh_sessions() FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
 -- Reference data
 -- ---------------------------------------------------------------------------
 INSERT INTO log_sources (name, source_type) VALUES

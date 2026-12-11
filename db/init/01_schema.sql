@@ -64,6 +64,7 @@ CREATE TABLE events (
     user_agent  TEXT,
     command     TEXT,                    -- honeypot: command typed, or URL downloaded
     password    TEXT,                    -- honeypot: password the bot tried (attacker input, never real)
+    session_id  TEXT,                    -- honeypot: Cowrie session id (one connection = one attack session)
     raw         TEXT        NOT NULL,
     -- web events must carry HTTP fields; auth events must not
     CHECK ((event_type = 'http_request') = (http_status IS NOT NULL))
@@ -77,6 +78,7 @@ CREATE INDEX idx_events_type_time     ON events (event_type, event_time);       
 CREATE INDEX idx_events_user_time     ON events (username, event_time) WHERE username IS NOT NULL;
 CREATE INDEX idx_events_http_errors   ON events (src_ip, event_time) WHERE http_status = 404;  -- partial index
 CREATE INDEX idx_events_path_trgm     ON events USING gin (http_path gin_trgm_ops);
+CREATE INDEX idx_events_session       ON events (session_id, event_time) WHERE session_id IS NOT NULL;  -- session timelines
 
 -- ---------------------------------------------------------------------------
 -- Tiny GeoIP table (sample data) used by the impossible-travel rule.
@@ -236,5 +238,12 @@ CREATE TABLE malware_samples (
                     CASE WHEN file_type LIKE 'ELF%' THEN 'executable'
                          WHEN file_type ~* 'script' THEN 'script'
                          ELSE 'other' END) STORED,
-    first_seen  TIMESTAMPTZ NOT NULL DEFAULT now()
+    first_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- VirusTotal verdict for the hash (only the hash is sent, never the file)
+    vt_checked_at TIMESTAMPTZ,                  -- NULL = not looked up yet
+    vt_found      BOOLEAN,                      -- false = VirusTotal has never seen this file
+    vt_malicious  SMALLINT CHECK (vt_malicious >= 0),   -- engines that flag it
+    vt_total      SMALLINT CHECK (vt_total >= 0),       -- engines that scanned it
+    vt_label      TEXT,                         -- e.g. "trojan.mirai/gafgyt"
+    vt_raw        JSONB
 );

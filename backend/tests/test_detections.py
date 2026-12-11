@@ -432,3 +432,23 @@ def test_honeypot_logins_never_count_as_real_compromise(db, load):
     load("honeypot", lines)
     assert run_rule(db, "detect_ssh_brute_force") == 1          # the brute force IS real
     assert run_rule(db, "detect_compromise_after_brute_force") == 0
+
+
+# --- honeypot sessions (mv_sessions) ---------------------------------------------
+def test_session_summary_follows_one_attack(db, load):
+    s = {"session": "5e55105e5510"}
+    load("honeypot", [
+        _cowrie_line(at(0), eventid="cowrie.session.connect", protocol="telnet", **s),
+        _cowrie_line(at(1), eventid="cowrie.login.failed", username="root", password="root", **s),
+        _cowrie_line(at(2), eventid="cowrie.login.success", username="root", password="1234", **s),
+        _cowrie_line(at(3), eventid="cowrie.command.input", input="uname -a", **s),
+        _cowrie_line(at(9), eventid="cowrie.session.file_download", url="http://203.0.113.66/mips",
+                     shasum=ELF_SHA, **s),
+    ])
+    _sample(db, ELF_SHA, 50000, "ELF 32-bit MSB executable, MIPS")
+    db.execute("SELECT refresh_sessions()")
+    row = db.execute("SELECT * FROM mv_sessions WHERE session_id = %s", (s["session"],)).fetchone()
+    assert (row["protocol"], row["failed_logins"], row["login_username"], row["login_password"]) == \
+           ("telnet", 1, "root", "1234")
+    assert (row["commands"], row["files"], row["malware"]) == (1, 1, True)
+    assert (row["last_event_at"] - row["started_at"]).total_seconds() == 9

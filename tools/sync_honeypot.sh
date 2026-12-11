@@ -65,6 +65,10 @@ docker compose exec -T api python -m scripts.load_samples /tmp/samples.tsv
 for f in $ssh_files; do pull "$COWRIE_DIR" "$f" honeypot; done
 for f in $web_files; do pull "$WEB_DIR" "$f" web; done
 
+# name the captured malware (hashes only; skipped without VIRUSTOTAL_API_KEY).
+# The free API allows 4 lookups/minute, so each sync checks a few more.
+docker compose exec -T api python -m scripts.vt_enrich --limit "${VT_PER_SYNC:-12}"
+
 if [ -z "$ssh_files$web_files" ]; then
     echo "No completed days yet (new files start at midnight UTC). Today so far:"
     remote "sudo grep -c '\"cowrie.login' $COWRIE_DIR/cowrie.json || true" | sed 's/^/  SSH login attempts: /'

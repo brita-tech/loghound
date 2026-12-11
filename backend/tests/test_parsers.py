@@ -158,6 +158,7 @@ def test_cowrie_scp_upload():
 
 def test_cowrie_connections_and_client_banner():
     from app.parsers import parse_cowrie_line
+    assert parse_cowrie_line(_cowrie(eventid="cowrie.session.connect")).session == "a1b2"
     conn = parse_cowrie_line(_cowrie(eventid="cowrie.session.connect", src_port=51234, dst_port=2222))
     ver = parse_cowrie_line(_cowrie(eventid="cowrie.client.version", version="SSH-2.0-Go"))
     assert (conn.event_type, conn.src_ip, conn.username) == ("connection", "45.95.168.12", None)

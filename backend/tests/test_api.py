@@ -117,3 +117,24 @@ def test_upload_rejects_binary(client):
     r = client.post("/api/ingest", data={"source_type": "ssh"},
                     files={"file": ("evil.log", b"\x00\x01\x02binary", "application/octet-stream")})
     assert r.status_code == 415
+
+
+def test_sessions_list_and_validation(client):
+    login(client, "analyst")
+    r = client.get("/api/sessions", params={"activity": "commands", "limit": 3})
+    assert r.status_code == 200 and len(r.json()["items"]) <= 3
+    assert client.get("/api/sessions", params={"activity": "everything"}).status_code == 422
+    assert client.get("/api/sessions", params={"ip": "1.2.3.4' OR 1=1"}).status_code == 422
+    assert client.get("/api/sessions/not-a-session;drop").status_code == 422
+    assert client.get("/api/sessions/" + "0" * 12).status_code == 404
+
+
+def test_session_timeline(client):
+    login(client, "analyst")
+    items = client.get("/api/sessions", params={"activity": "commands", "limit": 1}).json()["items"]
+    if not items:
+        pytest.skip("no honeypot sessions loaded")
+    body = client.get(f"/api/sessions/{items[0]['session_id']}").json()
+    assert body["session"]["session_id"] == items[0]["session_id"]
+    times = [e["event_time"] for e in body["events"]]
+    assert times == sorted(times) and body["events"][0]["offset_s"] == 0

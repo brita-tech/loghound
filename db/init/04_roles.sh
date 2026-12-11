@@ -26,6 +26,6 @@ GRANT INSERT                 ON events, ingest_batches, alerts, alert_notes, aud
 GRANT UPDATE                 ON alerts, detection_rules, ingest_batches                TO loghound_app;
 GRANT INSERT, UPDATE         ON app_users, ip_reputation, malware_samples              TO loghound_app;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO loghound_app;
-GRANT EXECUTE ON FUNCTION refresh_ip_risk() TO loghound_app;
+GRANT EXECUTE ON FUNCTION refresh_ip_risk(), refresh_sessions() TO loghound_app;
 -- note: no DELETE on events or audit_log, no DDL anywhere
 EOSQL

@@ -22,6 +22,8 @@ class Settings:
     abuseipdb_api_key: str | None
     intel_daily_budget: int
     intel_ttl_hours: int
+    virustotal_api_key: str | None
+    vt_daily_budget: int
 
 
 def load_settings() -> Settings:
@@ -40,6 +42,8 @@ def load_settings() -> Settings:
         abuseipdb_api_key=os.environ.get("ABUSEIPDB_API_KEY") or None,
         intel_daily_budget=int(os.environ.get("INTEL_DAILY_BUDGET", "900")),   # free tier: 1,000/day
         intel_ttl_hours=int(os.environ.get("INTEL_TTL_HOURS", "24")),
+        virustotal_api_key=os.environ.get("VIRUSTOTAL_API_KEY") or None,          # optional, like AbuseIPDB
+        vt_daily_budget=int(os.environ.get("VT_DAILY_BUDGET", "450")),             # free tier: 500/day
     )
 
 

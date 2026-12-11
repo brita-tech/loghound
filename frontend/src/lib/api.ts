@@ -104,3 +104,39 @@ export interface Intel {
   checked_at: string
   stale: boolean
 }
+
+// ---- honeypot sessions ----------------------------------------------------------
+export interface SessionRow {
+  session_id: string
+  ip: string
+  started_at: string
+  last_event_at: string
+  duration_s: number
+  protocol: 'ssh' | 'telnet' | null
+  client: string | null
+  failed_logins: number
+  login_username: string | null
+  login_password: string | null
+  commands: number
+  files: number
+  malware: boolean
+}
+
+export interface SessionEvent {
+  id: number
+  event_time: string
+  offset_s: number
+  event_type: string
+  username: string | null
+  password: string | null
+  command: string | null
+  user_agent: string | null
+  sha256: string | null
+  size_bytes: number | null
+  file_type: string | null
+  kind: 'executable' | 'script' | 'other' | null
+  vt_label: string | null
+  vt_malicious: number | null
+  vt_total: number | null
+  vt_checked_at: string | null
+}

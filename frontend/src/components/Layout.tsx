@@ -5,6 +5,7 @@ const NAV = [
   { to: '/', label: 'Dashboard', end: true },
   { to: '/alerts', label: 'Alerts' },
   { to: '/events', label: 'Events' },
+  { to: '/sessions', label: 'Honeypot sessions' },
   { to: '/ips', label: 'IP addresses' },
   { to: '/rules', label: 'Detection rules' },
   { to: '/upload', label: 'Upload logs' },

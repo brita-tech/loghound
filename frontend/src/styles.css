@@ -264,3 +264,24 @@ input[type='radio'], input[type='checkbox'] { accent-color: var(--accent); box-s
 .commands { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
 .commands code { white-space: pre-wrap; word-break: break-all; background: var(--sidebar); padding: 3px 7px; }
 .pw-list { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* ---- honeypot session timeline ---------------------------------------------- */
+.timeline { list-style: none; margin: 0; padding: 0; }
+.tl-step {
+  display: grid; grid-template-columns: 92px 112px minmax(0, 1fr); gap: 12px;
+  padding: 8px 0 8px 12px; border-top: 1px solid var(--line);
+  border-left: 2px solid var(--surface-3);
+}
+.tl-step:first-child { border-top: 0; }
+.tl-time { color: var(--text-3); font-size: 12px; padding-top: 2px; }
+.tl-label { color: var(--text-2); font-size: 13px; padding-top: 1px; }
+.tl-body { min-width: 0; }
+.tl-body code { white-space: pre-wrap; word-break: break-all; background: var(--sidebar); padding: 3px 7px; }
+.tl-quiet .tl-label, .tl-quiet .tl-body { color: var(--text-3); }
+.tl-warn { border-left-color: var(--warning); }
+.tl-warn .tl-label { color: var(--warning); }
+.tl-bad { border-left-color: var(--serious); }
+.tl-bad .tl-label { color: var(--serious); }
+.tl-file { margin-top: 6px; font-size: 13px; }
+.tl-exe { color: #f8b08c; }
+.tl-vt { margin-top: 2px; }

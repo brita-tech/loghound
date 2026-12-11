@@ -34,6 +34,7 @@ class ParsedEvent:
     repeat: int = 1  # >1 when rsyslog collapsed identical lines ("message repeated N times")
     command: str | None = None   # honeypot: command typed, or URL fetched
     password: str | None = None  # honeypot: password a bot tried (attacker input)
+    session: str | None = None   # honeypot: Cowrie session id - ties one attack's events together
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +214,7 @@ def parse_cowrie_line(line: str) -> ParsedEvent | None:
         password=_clip(str(password)) if password is not None else None,
         command=_clip(str(command)) if command is not None else None,
         user_agent=_clip(str(client)) if client is not None else None,
+        session=str(rec["session"])[:32] if isinstance(rec.get("session"), str) else None,
         raw=_clip(line),
     )
 

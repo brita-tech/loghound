@@ -113,7 +113,8 @@ export default function IpProfile() {
           </div>
 
           {data.commands.length > 0 && (
-            <Card title="What it typed in the honeypot (in order)">
+            <Card title="What it typed in the honeypot (in order)"
+                  actions={<Link className="link small" to={`/sessions?activity=all&ip=${data.profile.ip}`}>Replay its sessions →</Link>}>
               <ol className="commands">
                 {data.commands.map((c) => (
                   <li key={c.command}>
