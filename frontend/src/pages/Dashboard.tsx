@@ -14,7 +14,7 @@ interface Overview {
     total_events: number; unique_ips: number; open_alerts: number; critical_open: number
     high_risk_ips: number; known_bad_ips: number; auth_failure_pct: number | null; latest_event: string | null
   }
-  timeline: { hour: string; auth_success: number; auth_failure: number; http_requests: number; alerts: number }[]
+  timeline: { hour: string; auth_success: number; auth_failure: number; honeypot_logins: number; http_requests: number; alerts: number }[]
   by_severity: { severity: Severity; count: number }[]
   by_rule: { slug: string; name: string; mitre_technique: string; severity: Severity; count: number }[]
   top_ips: { ip: string; risk_score: number; total_events: number; alert_count: number; abuse_confidence: number | null; city: string | null; country_code: string | null }[]
@@ -58,11 +58,12 @@ export default function Dashboard() {
              hint={k.critical_open ? <Link className="link" to="/alerts?severity=critical">Review now</Link> : 'None'} />
         <Kpi label="High-risk IPs" value={fmtNum(k.high_risk_ips)} hint="Risk score 50 or higher" />
         <Kpi label="Known-bad IPs" value={fmtNum(k.known_bad_ips)} hint="AbuseIPDB confidence 75%+" />
-        <Kpi label="SSH login failure rate" value={`${k.auth_failure_pct ?? 0}%`} />
+        <Kpi label="SSH login failure rate" value={k.auth_failure_pct == null ? '\u2013' : `${k.auth_failure_pct}%`}
+             hint={k.auth_failure_pct == null ? 'No real SSH server logs loaded' : undefined} />
       </div>
 
       <div className="grid-2">
-        <Card title="SSH logins per hour">
+        <Card title="SSH & Telnet logins per hour">
           <ResponsiveContainer width="100%" height={240}>
             <LineChart data={data.timeline} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
               <CartesianGrid stroke={C.grid} vertical={false} />
@@ -71,7 +72,9 @@ export default function Dashboard() {
               <Tooltip {...tooltipStyle} labelFormatter={(v) => fmtTime(String(v))} />
               <Legend iconType="plainline" wrapperStyle={{ fontSize: 13, color: C.axis }} />
               <Line type="monotone" dataKey="auth_failure" name="Failed" stroke={C.series2} strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="auth_success" name="Successful" stroke={C.series1} strokeWidth={2} dot={false} />
+              <Line type="monotone" dataKey="honeypot_logins" name="Honeypot logins" stroke={C.series1} strokeWidth={2} dot={false} />
+              {/* real logins after failures matter most, but are rare: neutral + dashed so they read by pattern too */}
+              <Line type="monotone" dataKey="auth_success" name="Successful (real server)" stroke={C.axis} strokeDasharray="4 3" strokeWidth={2} dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </Card>

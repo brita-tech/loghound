@@ -131,24 +131,48 @@ def enrich_alert_ips(conn: Connection, limit: int) -> dict:
            LIMIT %s""",
         (settings.intel_ttl_hours, limit * 2),   # extra, since private IPs get skipped
     ).fetchall()
+    return _enrich(conn, [r["ip"] for r in candidates], limit)
 
+
+def enrich_active_ips(conn: Connection, limit: int) -> dict:
+    """Look up the busiest IPs that have never been looked up.
+
+    Honeypot attackers mostly never trigger an alert (a single login is normal
+    there), so alert-driven enrichment leaves them without a country. This fills
+    in "where are the attacks coming from" by attack volume instead. Already
+    cached IPs are skipped even when stale - a country rarely changes, and the
+    budget is better spent on IPs we know nothing about.
+    """
+    candidates = conn.execute(
+        """SELECT host(m.src_ip) AS ip
+           FROM mv_ip_risk m
+           LEFT JOIN ip_reputation r ON r.ip = m.src_ip
+           WHERE r.ip IS NULL
+           ORDER BY m.total_events DESC
+           LIMIT %s""",
+        (limit * 2,),
+    ).fetchall()
+    return _enrich(conn, [r["ip"] for r in candidates], limit)
+
+
+def _enrich(conn: Connection, ips: list[str], limit: int) -> dict:
     checked, skipped, errors = [], 0, []
-    for row in candidates:
+    for ip in ips:
         if len(checked) >= limit:
             break
-        if not is_public(row["ip"]):
+        if not is_public(ip):
             skipped += 1
             continue
         try:
-            rep = lookup(conn, row["ip"], force=True)
-            checked.append({"ip": row["ip"], "abuse_confidence": rep["abuse_confidence"],
+            rep = lookup(conn, ip, force=True)
+            checked.append({"ip": ip, "abuse_confidence": rep["abuse_confidence"],
                             "total_reports": rep["total_reports"], "country_code": rep["country_code"]})
         except IntelUnavailable as e:
             errors.append(str(e))
             break                        # budget gone or rate-limited: stop, keep what we have
         except httpx.HTTPError as e:
-            log.warning("AbuseIPDB lookup failed for %s: %s", row["ip"], type(e).__name__)
-            errors.append(f"{row['ip']}: lookup failed")
+            log.warning("AbuseIPDB lookup failed for %s: %s", ip, type(e).__name__)
+            errors.append(f"{ip}: lookup failed")
     if checked:
         conn.execute("SELECT refresh_ip_risk()")   # risk scores include abuse confidence
     return {"checked": checked, "skipped_private": skipped, "errors": errors,

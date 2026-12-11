@@ -121,3 +121,17 @@ def test_api_key_never_reaches_the_browser(client, intel):
     r = client.get("/api/intel/status")
     assert r.status_code == 200 and r.json()["configured"] is True
     assert "test-secret-key" not in r.text
+
+
+def test_active_ip_enrichment_skips_already_known_ips(db, intel):
+    # honeypot attackers rarely raise alerts, so countries are filled in by attack volume
+    busiest = db.execute(
+        "SELECT host(src_ip) AS ip FROM mv_ip_risk WHERE src_ip NOT IN (SELECT ip FROM ip_reputation) "
+        "ORDER BY total_events DESC LIMIT 1").fetchone()
+    if busiest is None:
+        pytest.skip("no un-enriched IPs")
+    db.execute("INSERT INTO ip_reputation (ip, country_code) VALUES (%s, 'NL')", (busiest["ip"],))
+    r = intel.enrich_active_ips(db, 3)
+    assert busiest["ip"] not in intel.calls            # never re-spend budget on a known IP
+    assert len(r["checked"]) <= 3                      # the fixture's budget
+    assert all(intel.is_public(ip) for ip in intel.calls)

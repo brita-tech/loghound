@@ -14,9 +14,13 @@ SELECT
       WHERE severity = 'critical' AND status IN ('open', 'investigating'))       AS critical_open,
     (SELECT count(*) FROM mv_ip_risk WHERE risk_score >= 50)                     AS high_risk_ips,
     (SELECT count(*) FROM ip_reputation WHERE abuse_confidence >= 75)            AS known_bad_ips,
-    (SELECT round(100.0 * count(*) FILTER (WHERE event_type <> 'auth_success')
+    -- real SSH servers only: honeypot logins are a different thing, and its
+    -- commands/connections are not login attempts at all. NULL = no SSH logs loaded.
+    (SELECT round(100.0 * count(*) FILTER (WHERE e.event_type <> 'auth_success')
                   / NULLIF(count(*), 0), 1)
-       FROM events WHERE event_type <> 'http_request')                           AS auth_failure_pct,
+       FROM events e JOIN log_sources s ON s.id = e.source_id
+      WHERE s.source_type = 'ssh'
+        AND e.event_type IN ('auth_success', 'auth_failure', 'invalid_user'))  AS auth_failure_pct,
     (SELECT max(event_time) FROM events)                                         AS latest_event
 """
 
@@ -31,6 +35,7 @@ WITH bounds AS (
     SELECT date_trunc('hour', e.event_time) AS hour,
            count(*) FILTER (WHERE e.event_type = 'auth_success')                    AS auth_success,
            count(*) FILTER (WHERE e.event_type IN ('auth_failure', 'invalid_user')) AS auth_failure,
+           count(*) FILTER (WHERE e.event_type = 'honeypot_login')                  AS honeypot_logins,
            count(*) FILTER (WHERE e.event_type = 'http_request')                    AS http_requests,
            count(*) FILTER (WHERE e.http_status >= 400)                             AS http_errors
     FROM events e, bounds b
@@ -40,6 +45,7 @@ WITH bounds AS (
 SELECT h.hour,
        COALESCE(a.auth_success, 0)  AS auth_success,
        COALESCE(a.auth_failure, 0)  AS auth_failure,
+       COALESCE(a.honeypot_logins, 0) AS honeypot_logins,
        COALESCE(a.http_requests, 0) AS http_requests,
        COALESCE(a.http_errors, 0)   AS http_errors,
        (SELECT count(*) FROM alerts al
