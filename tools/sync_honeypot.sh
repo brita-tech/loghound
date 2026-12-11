@@ -50,6 +50,18 @@ ssh_files=$(remote "sudo ls $COWRIE_DIR" | grep -E '^cowrie\.json\..+' || true)
 web_files=$(remote "ls $WEB_DIR 2>/dev/null" | grep -E '^access-[0-9]{4}-[0-9]{2}-[0-9]{2}\.log$' \
             | grep -v "access-$TODAY.log" || true)
 
+# What Cowrie captured (downloads, uploads, files bots wrote): sha256, size and
+# `file -b` type - METADATA only, the samples stay on the honeypot. Loaded
+# first, because the malware rule grades severity by file type.
+SAMPLES_DIR="${COWRIE_DIR%/log/cowrie}/lib/cowrie/downloads"
+remote "sudo sh -c 'cd $SAMPLES_DIR && for f in *; do
+            case \$f in *[!0-9a-f]*) continue;; esac
+            [ \${#f} -eq 64 ] || continue
+            printf \"%s\t%s\t%s\n\" \"\$f\" \"\$(stat -c %s \"\$f\")\" \"\$(file -b \"\$f\")\"
+        done'" > "$DIR/samples.tsv"
+docker compose cp "$DIR/samples.tsv" api:/tmp/samples.tsv >/dev/null
+docker compose exec -T api python -m scripts.load_samples /tmp/samples.tsv
+
 for f in $ssh_files; do pull "$COWRIE_DIR" "$f" honeypot; done
 for f in $web_files; do pull "$WEB_DIR" "$f" web; done
 

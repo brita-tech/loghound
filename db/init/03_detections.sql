@@ -520,15 +520,24 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- T1105 Ingress Tool Transfer: a bot in the honeypot's FAKE shell tried to
--- download a file - almost always malware (a miner, a DDoS bot) to install.
--- Three signals: Cowrie actually fetched a file from a URL (file_download), the
--- bot pushed a file in over SCP/SFTP (file_upload), or it typed a download
--- command (wget/curl/tftp/ftpget, often piped straight into sh).
--- NOT a signal: file_write. Cowrie logs "printf ... > x" with the same eventid as
--- a download; bots do that to test whether they can run scripts (honeypot
--- detection), and nothing comes from the network. The parser separates the two.
--- One alert per IP per day; the URLs and commands are kept as evidence.
+-- T1105 Ingress Tool Transfer: a bot in the honeypot's FAKE shell brought a
+-- file onto the box - usually malware (a botnet client, a miner) to install.
+--
+-- Signals (one alert per IP per day; URLs, commands and samples kept as evidence):
+--   * file_download / file_upload - Cowrie fetched a URL, or the bot pushed a
+--     file over SCP/SFTP
+--   * a download command typed (wget/curl/tftp/ftpget, often piped into sh)
+--   * file_write of an EXECUTABLE - the "echo loader": bots on routers without
+--     wget rebuild the binary with echo -e '\x7f\x45\x4c\x46...' > f, chunk by
+--     chunk. A written file that is NOT an executable (the printf test script
+--     bots use to spot honeypots) is not a signal.
+--
+-- Severity comes from WHAT was captured (malware_samples, synced from the
+-- honeypot by file type) - not every download attempt is malware:
+--   high   - an ELF executable was captured, or a script fetched from a URL (a loader)
+--   medium - something came back but it isn't executable (e.g. bots "testing"
+--            downloads against 1.1.1.1 get Cloudflare's web page)
+--   low    - attempts only: every download failed, or only the command was seen
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION detect_malware_download(p_since timestamptz DEFAULT '-infinity')
 RETURNS int LANGUAGE plpgsql AS $$
@@ -536,36 +545,69 @@ DECLARE
     v_rule int := (SELECT id FROM detection_rules WHERE slug = 'malware_download');
     v_new  int;
 BEGIN
-    WITH hits AS (
-        SELECT src_ip, event_time, event_type, command
+    WITH files AS (
+        -- Cowrie names every captured file by its SHA-256; failed downloads have none
+        SELECT e.src_ip, e.event_time, e.event_type, e.command,
+               substring(e.raw FROM '"shasum":\s*"([0-9a-f]{64})"') AS sha256
+        FROM events e
+        WHERE e.event_time >= p_since
+          AND e.event_type IN ('file_download', 'file_upload', 'file_write')
+    ), hits AS (
+        SELECT f.src_ip, f.event_time, f.event_type, f.command, f.sha256, s.kind, s.file_type
+        FROM files f
+        LEFT JOIN malware_samples s ON s.sha256 = f.sha256
+        WHERE f.event_type <> 'file_write' OR s.kind = 'executable'
+        UNION ALL
+        SELECT src_ip, event_time, event_type, command, NULL, NULL, NULL
         FROM events
         WHERE event_time >= p_since
-          AND (event_type IN ('file_download', 'file_upload')
-               OR (event_type = 'shell_command'
-                   AND command ~* $re$(^|[;&|`(\s])(wget|curl|tftp|ftpget|busybox\s+(wget|tftp))\s$re$))
+          AND event_type = 'shell_command'
+          AND command ~* $re$(^|[;&|`(\s])(wget|curl|tftp|ftpget|busybox\s+(wget|tftp))\s$re$
     ), daily AS (
         SELECT src_ip, date_trunc('day', event_time) AS day,
                min(event_time) AS first_seen, max(event_time) AS last_seen,
                count(*) AS attempts,
                count(*) FILTER (WHERE event_type IN ('file_download', 'file_upload')) AS files_fetched,
+               count(DISTINCT sha256) FILTER (WHERE kind = 'executable') AS executables,  -- different files, not downloads
+               count(*) FILTER (WHERE kind = 'script'
+                                  AND event_type IN ('file_download', 'file_upload')) AS fetched_scripts,
+               count(sha256) AS captured,
                (array_agg(DISTINCT command) FILTER (WHERE event_type = 'file_download'))[1:10] AS urls,
                (array_agg(DISTINCT command) FILTER (WHERE event_type = 'file_upload'))[1:10] AS uploads,
-               (array_agg(DISTINCT left(command, 300)) FILTER (WHERE event_type = 'shell_command'))[1:10] AS commands
+               (array_agg(DISTINCT left(command, 300)) FILTER (WHERE event_type = 'shell_command'))[1:10] AS commands,
+               (array_agg(DISTINCT sha256 || '  ' || left(file_type, 60))
+                    FILTER (WHERE file_type IS NOT NULL))[1:10] AS samples
         FROM hits
         GROUP BY src_ip, day
+    ), graded AS (
+        SELECT d.*,
+               CASE WHEN executables > 0 OR fetched_scripts > 0 THEN 'high'
+                    WHEN captured > 0                           THEN 'medium'
+                    ELSE 'low' END AS severity,
+               CASE WHEN executables > 0     THEN 'captured ' || executables || ' different executable file(s)'
+                    WHEN fetched_scripts > 0 THEN 'downloaded a script (malware loader)'
+                    WHEN captured > 0        THEN 'downloaded files, none executable (likely a download test)'
+                    ELSE 'download attempts only - nothing was captured' END AS severity_reason
+        FROM daily d
     ), upserted AS (
-        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, details)
+        INSERT INTO alerts (rule_id, dedupe_key, src_ip, first_seen, last_seen, event_count, severity, details)
         SELECT v_rule,
                'malware_download:' || host(src_ip) || ':' || extract(epoch FROM day)::bigint,
-               src_ip, first_seen, last_seen, attempts,
+               src_ip, first_seen, last_seen, attempts, severity,
                jsonb_build_object('files_fetched', files_fetched,
+                                  'executables', executables,
                                   'urls', to_jsonb(COALESCE(urls, '{}')),
                                   'uploads', to_jsonb(COALESCE(uploads, '{}')),
-                                  'commands', to_jsonb(COALESCE(commands, '{}')))
-        FROM daily
+                                  'commands', to_jsonb(COALESCE(commands, '{}')),
+                                  'samples', to_jsonb(COALESCE(samples, '{}')),
+                                  'severity_reason', severity_reason)
+        FROM graded
+        -- re-grade when new evidence arrives, including sample metadata synced later
         ON CONFLICT (dedupe_key) DO UPDATE
-            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count, details = EXCLUDED.details
-            WHERE EXCLUDED.event_count > alerts.event_count
+            SET last_seen = EXCLUDED.last_seen, event_count = EXCLUDED.event_count,
+                severity = EXCLUDED.severity, details = EXCLUDED.details
+            WHERE (alerts.event_count, alerts.severity, alerts.details)
+                  IS DISTINCT FROM (EXCLUDED.event_count, EXCLUDED.severity, EXCLUDED.details)
         RETURNING (xmax = 0) AS inserted
     )
     SELECT count(*) FILTER (WHERE inserted) INTO v_new FROM upserted;

@@ -220,3 +220,21 @@ CREATE TABLE ip_reputation (
 -- the daily API budget is counted from this table (survives restarts, works
 -- across several API instances - unlike an in-memory counter)
 CREATE INDEX idx_ip_reputation_checked ON ip_reputation (checked_at);
+
+-- ---------------------------------------------------------------------------
+-- Files the honeypot captured (Cowrie keeps every download, upload and file a
+-- bot writes, named by SHA-256). Only METADATA is synced here - the samples
+-- themselves never leave the honeypot. Cowrie's logs carry the hash but not
+-- what the file is, and that decides whether an alert is real malware (an ELF
+-- binary) or a probe (an HTML page from 1.1.1.1, a 26-byte test script).
+-- ---------------------------------------------------------------------------
+CREATE TABLE malware_samples (
+    sha256      TEXT        PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    size_bytes  BIGINT      NOT NULL CHECK (size_bytes >= 0),
+    file_type   TEXT        NOT NULL,              -- `file -b` output, e.g. "ELF 32-bit LSB executable, ARM, ..."
+    kind        TEXT        GENERATED ALWAYS AS (
+                    CASE WHEN file_type LIKE 'ELF%' THEN 'executable'
+                         WHEN file_type ~* 'script' THEN 'script'
+                         ELSE 'other' END) STORED,
+    first_seen  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

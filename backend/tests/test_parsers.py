@@ -183,3 +183,13 @@ def test_line_parser_handles_honeypot():
     from app.parsers import LineParser
     ev = LineParser("honeypot")(_cowrie(eventid="cowrie.login.failed", username="pi", password="raspberry"))
     assert ev.username == "pi"
+
+
+def test_sample_metadata_lines():
+    from scripts.load_samples import parse
+    sha = "b7" * 32
+    rows = parse(f"{sha}\t108016\tELF 32-bit LSB executable, ARM\n"
+                 ".gitignore\t2\tASCII text\n"           # not a sample
+                 f"{sha}\tbig\tELF\n"                     # bad size
+                 f"{'c' * 64}\t9\t\n")                    # no type reported
+    assert rows == [(sha, 108016, "ELF 32-bit LSB executable, ARM"), ("c" * 64, 9, "unknown")]
