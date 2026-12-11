@@ -52,6 +52,14 @@ def main() -> None:
         top_ip = page.request.get(f"{BASE}/api/ips?limit=1").json()[0]["ip"]
         shot(f"/ips/{top_ip}", "ip-profile", wait_for=".heatmap")
 
+        # honeypot sessions: the list, then one attack replayed step by step
+        # (TIMELINE_SESSION picks a specific session; default = newest malware session)
+        shot("/sessions?activity=malware", "sessions", wait_for="tbody tr")
+        session = os.environ.get("TIMELINE_SESSION") or page.request.get(
+            f"{BASE}/api/sessions?activity=malware&limit=1").json()["items"][0]["session_id"]
+        # no charts on this page, so a full-page capture is safe (sessions vary in length)
+        shot(f"/sessions/{session}", "session-timeline", full_page=True, wait_for=".timeline li")
+
         page.goto(f"{BASE}/rules")
         page.wait_for_load_state("networkidle")
         page.get_by_role("button", name="View SQL").first.click()
