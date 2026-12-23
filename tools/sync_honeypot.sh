@@ -40,9 +40,25 @@ pull() {
         echo "downloading $f"
         remote "sudo cat $dir/$f" > "$DIR/$f.part" && mv "$DIR/$f.part" "$DIR/$f"
     fi
-    docker compose cp "$DIR/$f" "api:/tmp/$f" >/dev/null
+    # drop your own visits/tests (HONEYPOT_IGNORE_IPS in .env, space-separated):
+    # matches a web log line's leading IP or Cowrie's "src_ip" field
+    local src="$DIR/$f"
+    if [ -n "$IGNORE_RE" ]; then
+        src="$DIR/.filtered"
+        grep -vE "$IGNORE_RE" "$DIR/$f" > "$src" || true
+    fi
+    docker compose cp "$src" "api:/tmp/$f" >/dev/null
     docker compose exec -T api python -m scripts.load_file "/tmp/$f" --type "$type" --skip-loaded
 }
+
+if [ -z "${HONEYPOT_IGNORE_IPS:-}" ] && [ -f .env ]; then
+    HONEYPOT_IGNORE_IPS="$(grep -E '^HONEYPOT_IGNORE_IPS=' .env | cut -d= -f2- || true)"
+fi
+IGNORE_RE=""
+for ip in ${HONEYPOT_IGNORE_IPS:-}; do
+    q="${ip//./\\.}"
+    IGNORE_RE="${IGNORE_RE:+$IGNORE_RE|}^$q |\"src_ip\": ?\"$q\""
+done
 
 # SSH honeypot: Cowrie rotates cowrie.json at midnight UTC -> cowrie.json.<date>
 ssh_files=$(remote "sudo ls $COWRIE_DIR" | grep -E '^cowrie\.json\..+' || true)
