@@ -18,8 +18,14 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 echo "===== $(date) ====="
 
+# Afterwards, free PC resources by stopping only what WE started here - if you
+# already had Docker/LogHound open, they're left running so we don't disrupt you.
+started_docker=0
+started_loghound=0
+
 if ! docker info >/dev/null 2>&1; then
     echo "Docker isn't running - starting Docker Desktop"
+    started_docker=1
     docker desktop start --timeout 300 || echo "docker desktop start returned an error; waiting anyway"
     for _ in $(seq 1 60); do
         docker info >/dev/null 2>&1 && break
@@ -31,8 +37,12 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
+[ -z "$(docker compose ps --status running -q 2>/dev/null)" ] && started_loghound=1
 echo "Starting LogHound"
 docker compose up -d --wait || { echo "LogHound failed to start"; exit 1; }
 
 bash tools/sync_honeypot.sh
+
+if [ "$started_loghound" = 1 ]; then echo "Stopping LogHound (we started it)"; docker compose stop >/dev/null; fi
+if [ "$started_docker" = 1 ]; then echo "Stopping Docker Desktop (we started it)"; docker desktop stop >/dev/null || true; fi
 echo "done"
