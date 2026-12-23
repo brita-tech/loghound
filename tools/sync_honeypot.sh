@@ -81,13 +81,18 @@ docker compose exec -T api python -m scripts.load_samples /tmp/samples.tsv
 for f in $ssh_files; do pull "$COWRIE_DIR" "$f" honeypot; done
 for f in $web_files; do pull "$WEB_DIR" "$f" web; done
 
+# Logs are now loaded (each file in its own transaction - an interrupted load
+# rolls back and reruns next time). Enrichment is slow and picks up where it
+# left off, so a stop here is harmless: never let it fail the whole sync.
 # where the attacks come from: country/ISP for the busiest new IPs (skipped
 # without ABUSEIPDB_API_KEY; stays inside the daily budget)
-docker compose exec -T api python -m scripts.intel_enrich --limit "${INTEL_PER_SYNC:-300}"
+docker compose exec -T api python -m scripts.intel_enrich --limit "${INTEL_PER_SYNC:-300}" \
+    || echo "intel_enrich interrupted - resumes next sync"
 
 # name the captured malware (hashes only; skipped without VIRUSTOTAL_API_KEY).
 # The free API allows 4 lookups/minute, so each sync checks a few more.
-docker compose exec -T api python -m scripts.vt_enrich --limit "${VT_PER_SYNC:-12}"
+docker compose exec -T api python -m scripts.vt_enrich --limit "${VT_PER_SYNC:-12}" \
+    || echo "vt_enrich interrupted - resumes next sync"
 
 if [ -z "$ssh_files$web_files" ]; then
     echo "No completed days yet (new files start at midnight UTC). Today so far:"
