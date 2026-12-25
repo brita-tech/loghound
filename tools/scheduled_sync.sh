@@ -5,12 +5,13 @@
 #
 #   bash tools/scheduled_sync.sh >> data/honeypot/sync.log 2>&1
 #
-# Registered as a daily Windows task "LogHound Honeypot Sync" (wakes the PC,
-# runs whether or not the sync finishes - each step is resumable). To recreate:
+# Registered as a weekly Windows task "LogHound Honeypot Sync" (wakes the PC,
+# runs whether or not the sync finishes - each step is resumable). VT_PER_SYNC
+# is raised so one weekly run identifies ~a week's worth of malware. To recreate:
 #   $b = "C:\Program Files\Git\bin\bash.exe"
 #   Register-ScheduledTask -TaskName "LogHound Honeypot Sync" -Force `
-#     -Action    (New-ScheduledTaskAction -Execute $b -Argument '-lc "cd /c/Claude/LogHound && bash tools/scheduled_sync.sh >> data/honeypot/sync.log 2>&1"') `
-#     -Trigger   (New-ScheduledTaskTrigger -Daily -At 7:30PM) `
+#     -Action    (New-ScheduledTaskAction -Execute $b -Argument '-lc "cd /c/Claude/LogHound && VT_PER_SYNC=80 bash tools/scheduled_sync.sh >> data/honeypot/sync.log 2>&1"') `
+#     -Trigger   (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 7:30PM) `
 #     -Settings  (New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)) `
 #     -Principal (New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive)
 # =============================================================================
